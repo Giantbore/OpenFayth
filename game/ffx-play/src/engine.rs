@@ -889,6 +889,8 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         let freeze = d.state_value.freeze;
         if freeze.is_some() && scene_before { filters.capture(&engine_value, if last_filtered { &filtered } else { &scene }); }
         let sharp = freeze.is_none() && d.state_value.scene_3d;
+        // The word PAUSE keeps its place in the middle, whatever it touches in the interface of the scene.
+        let mut of_pause = 0;
         let (mut put_back, mut fps) = (None, std::mem::take(&mut d.state_value.fps));
         match (freeze, kept.take()) {
             (Some([opacity, light]), Some(g)) if opacity >= 128 => {
@@ -896,6 +898,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
                 send_again(&mut d.state_value.characters_value, &mut new_here.characters_value);
                 put_back = Some((d.state_value.texts.quads.len(), d.state_value.texts.filters, d.state_value.post.clone()));
                 d.state_value.texts.filters = d.state_value.texts.quads.len();
+                of_pause = new_here.texts.quads.len();
                 d.state_value.texts.quads.extend(new_here.texts.quads);
                 d.state_value.texts.images = new_here.texts.images;
                 if light < 128 { d.state_value.post.fades.push(ffx_engine::post::FadePost::from_black(light as f32)); }
@@ -986,7 +989,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         engine_value.rule_background(d.state_value.background);
         characters_value.prepare(&engine_value, &d.state_value.characters_value);
         prepare_2d(&engine_value, &mut backgrounds.0, &mut backgrounds.1, &d.state_value.backgrounds, Framing::Center, 0);
-        prepare_2d(&engine_value, &mut texts.0, &mut texts.1, &d.state_value.texts, d.state_value.framing, on_top);
+        prepare_2d(&engine_value, &mut texts.0, &mut texts.1, &d.state_value.texts, d.state_value.framing, on_top + of_pause);
         if video.as_ref().map(|v| v.0) != d.state_value.video.map(|v| v.sector_value) {
             video = d.state_value.video.map(|v| (v.sector_value, open_video(&path_value, v.sector_value, &engine_value)));
         }

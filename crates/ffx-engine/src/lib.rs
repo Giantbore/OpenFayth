@@ -75,6 +75,9 @@ pub const WITHOUT_TINT: [[f32; 4]; 2] = [[1.0; 4], [0.0; 4]];
 /// half sixteenth of a pixel (not the game's vertices) is missing so that an edge placed on a whole pixel always covers it.
 pub(crate) const CENTER: f32 = 2048.0 - (0.5 - 1.0 / 32.0);
 
+/// PCI number of the maker of the graphics card in use, 0 until it is known.
+pub static VENDOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Internal width of a 16:9 image, for 512 in 4:3 (height 416 in both cases).
 pub const WIDTH_169: u32 = 684;
 /// Share of the width taken by the original screen: 1 in 4:3, 512/684 in 16:9 (bits of an f32).
@@ -283,6 +286,7 @@ impl Engine {
     fn on_map(map_value: wgpu::Adapter) -> Result<Engine, String> {
         let name_value = format!("{:?} {}", map_value.get_info().backend, map_value.get_info().name);
         let (i, l) = (map_value.get_info(), map_value.limits());
+        VENDOR.store(i.vendor, std::sync::atomic::Ordering::Relaxed);
         // Written before the device is created: only a hint if a console's driver refuses it.
         eprintln!("ENGINE driver {name_value} | {} {} | texture {} uniform {} alignment {} blocks {} targets {} attributes {} buffers {} varyings {}", i.driver, i.driver_info,
             l.max_texture_dimension_2d, l.max_uniform_buffer_binding_size, l.min_uniform_buffer_offset_alignment, l.max_uniform_buffers_per_shader_stage,

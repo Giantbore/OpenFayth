@@ -9,6 +9,7 @@
 // FFX_PLAY_STATS_STDOUT=1, FFX_PLAY_MAX_VBL=N, FFX_PLAY_SDL=<library name>, FFX_PLAY_NOSDL=1 (no window),
 // FFX_PLAY_PPM_EVERY=N + FFX_PLAY_PPM_DIR=d (a picture every N frames), FFX_PLAY_QUIT_PAD=1 (console without keyboard).
 
+mod captures;
 mod direct_start;
 mod disc_choice;
 mod game_code;
@@ -18,6 +19,7 @@ mod launcher;
 mod live_language;
 mod menu;
 mod menu_help;
+mod news;
 mod gpu;
 mod measurements;
 mod engine;
@@ -740,6 +742,12 @@ fn trial_combination(vbl: u64) -> bool {
     TRIAL.iter().any(|&v| (v..v + 10).contains(&vbl))
 }
 
+/// Trials only: `FFX_TEST_SELECT=<vbl>:<vbl>` holds SELECT from one to the other.
+fn trial_select(vbl: u64) -> bool {
+    static TRIAL: std::sync::LazyLock<Option<(u64, u64)>> = std::sync::LazyLock::new(|| { let v = std::env::var("FFX_TEST_SELECT").ok()?; let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) });
+    TRIAL.is_some_and(|(a, b)| (a..b).contains(&vbl))
+}
+
 /// Trials only: `FFX_TEST_PASS=<vbl>:<vbl>` holds Cross from one to the other.
 fn trial_pass(vbl: u64) -> bool {
     static TRIAL: std::sync::LazyLock<Option<(u64, u64)>> = std::sync::LazyLock::new(|| { let v = std::env::var("FFX_TEST_PASS").ok()?; let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) });
@@ -771,12 +779,11 @@ struct App {
     title_t: Option<std::time::Instant>,
     trigger: settings::Trigger,
     passage: settings::Passage,
-    /// `FFX_PLAY_QUIT_PAD=1` (console without keyboard): VBlanks passed with SELECT and START held.
-    quit_pad: Option<u32>,
+    /// `FFX_PLAY_QUIT_PAD=1`: telephone or console, without window nor keyboard.
+    handheld: bool,
     /// Settings menu requested: it opens at the next picture finished by the game.
     menu_request: bool,
-    /// SELECT has been released since the last time: holding it opens the menu only once.
-    select_free: bool,
+    select: settings::SelectKey,
     /// An update was installed from the menu: the game starts again once closed.
     restart: bool,
     /// The first picture has been reported to the updater.
@@ -810,12 +817,12 @@ impl App {
             ppm_dir: std::env::var("FFX_PLAY_PPM_DIR").unwrap_or_else(|_| ".".into()),
             title_t: None, fps: None, measurements_value: Default::default(),
             menu_request: false,
-            select_free: false,
+            select: Default::default(),
             restart: false,
             shown_once: false,
             trigger: Default::default(),
             passage: Default::default(),
-            quit_pad: std::env::var("FFX_PLAY_QUIT_PAD").map_or(false, |v| v == "1").then_some(0),
+            handheld: std::env::var("FFX_PLAY_QUIT_PAD").is_ok_and(|v| v == "1"),
         }
     }
 
@@ -857,11 +864,18 @@ impl App {
 
     /// Settings menu. The game waits here, stopped on a finished picture; the engine redraws it at each change.
     /// Returns true if the player quits the game.
-    fn menu(&mut self, vbl: u64, speed: &str) -> bool {
+    fn menu(&mut self, vbl: u64, speed: &str, news: bool) -> bool {
         let (Some(sdl), Some(engine_value)) = (self.sdl.as_mut(), self.engine_value.as_ref()) else { return false };
-        let computer = self.quit_pad.is_none();
+        eprintln!("MENU opened at vbl {vbl}{}", if news { " for the news" } else { "" });
+        let computer = !self.handheld;
         let mut menu = menu::Menu::new_value(computer, self.pad | BTN_SELECT | BTN_START, engine::front_screen().is_some());
-        let (mut quit_value, mut open_value, mut held, mut size_value) = (false, true, 0u32, [0, 0]);
+        if news {
+            let mut c = settings::choice();
+            menu.news = Some(c.seen);
+            c.seen = news::CURRENT;
+            settings::rule(c);
+        }
+        let (mut quit_value, mut open_value, mut size_value) = (false, true, [0, 0]);
         // Game picture without the menu, for the thumbnail of a save.
         let mut view_value = None;
         let mut redraw = true;
@@ -901,9 +915,6 @@ impl App {
                 if buttons_value.contains(&SC_F11) { sdl.full_toggle_screen(); }
                 if buttons_value.contains(&SC_ESCAPE) || buttons_value.contains(&SC_F2) { open_value = false; redraw = true; }
             }
-            // Console: the usual exit works here too.
-            held = if !computer && buttons & (BTN_SELECT | BTN_START) == BTN_SELECT | BTN_START { held + 1 } else { 0 };
-            quit_value |= held >= 120;
             if quit_value { return true; }
             sdl.fit();
             let new_data = sdl.window_size();
@@ -922,11 +933,11 @@ impl App {
     /// Trials without a window: plays `buttons_value` in the menu and writes one picture per key (`menu_<n>.ppm`).
     fn trial_menu(&mut self, vbl: u64, buttons_value: &str) {
         let Some(engine_value) = self.engine_value.as_ref() else { return };
-        let mut menu = menu::Menu::new_value(self.quit_pad.is_none(), 0, engine::front_screen().is_some());
+        let mut menu = menu::Menu::new_value(!self.handheld, 0, engine::front_screen().is_some());
         let mut view_value = None;
         for (n, t) in std::iter::once('.').chain(buttons_value.chars()).enumerate() {
             while t == 'w' && matches!(self_update::state(), self_update::State::Downloading(_)) { std::thread::sleep(std::time::Duration::from_millis(50)); }
-            match menu.button_value(match t { 'H' => BTN_TOP, 'B' => BTN_BOTTOM, 'G' => BTN_LEFT, 'D' => BTN_RIGHT, 'X' => BTN_CROSS, 'O' => BTN_ROUND, 'R' => BTN_R1, _ => 0 }) {
+            match menu.button_value(match t { 'H' => BTN_TOP, 'B' => BTN_BOTTOM, 'G' => BTN_LEFT, 'D' => BTN_RIGHT, 'X' => BTN_CROSS, 'O' => BTN_ROUND, 'R' => BTN_R1, 'L' => BTN_L1, _ => 0 }) {
                 menu::NextValue::Record(k) => { view_value = save_states::request_value(k); self.save_req = view_value.is_some(); }
                 menu::NextValue::Measurement => menu.measurement = engine_value.measurement(vbl, &|| {}).unwrap_or_else(|e| e),
                 menu::NextValue::Charge(p) => match save_states::choose(&p) { Ok(()) => { self.sort(vbl); } Err(e) => eprintln!("STATES {}: {e}", p.display()) },
@@ -934,6 +945,8 @@ impl App {
                 _ => {}
             }
             menu.button_value(0);
+            if t == 'N' { menu.news = Some(0); }
+            if t == 'C' { for (k, n) in ffx_rewritten::mods::CAPTURES.iter().enumerate() { n.store((k * 7 % 12) as u8, std::sync::atomic::Ordering::Relaxed); } }
             if view_value.is_some() { let _ = engine_value.redraw(vbl, view_value.take(), [0, 0], "", None, &|| {}); }
             // "f": the same picture without the menu.
             let image = (t != 'f').then(|| menu.image(false));
@@ -962,23 +975,17 @@ impl App {
                     _ => {}
                 }
             }
-            let before_value = self.pad;
             self.pad = sdl.read_pad(&keys);
             self.sticks = sdl.read_sticks();
-            // SELECT is used by the game itself (help in battle): while playing, it opens the menu during the pause or with START held only.
-            if self.pad & !before_value & BTN_SELECT != 0 && (self.pad & BTN_START != 0 || engine::game_in_pause()) { self.menu_request = true; }
-            if self.menu_request { self.pad &= !BTN_SELECT; }
         }
-        // Where the game cannot be paused (logos, title screen, cutscenes, films), SELECT alone opens our menu. START stays
-        // the game's own button: it skips the logos and leaves the title screen. Cross skips the logos too.
+        if trial_select(f.stats.vbl) { self.pad |= BTN_SELECT; }
+        let (pad, open) = self.select.turn(self.pad, std::time::Instant::now());
+        self.pad = pad;
+        self.menu_request |= open;
+        // Cross skips the logos, like START.
         let front = if engine::active_value() { engine::front_screen() } else { None };
         // Phones and handhelds show or have the buttons themselves.
-        engine::KEYBOARD_ONLY.store(self.quit_pad.is_none() && self.sdl.as_ref().is_some_and(|s| s.gc.is_null()), std::sync::atomic::Ordering::Relaxed);
-        let select_free = std::mem::replace(&mut self.select_free, self.pad & BTN_SELECT == 0);
-        if self.pad & BTN_SELECT != 0 && select_free && engine::active_value() && !engine::game_in_pause() && (front.is_some() || engine::scene_in_course() != settings::Scene::Player) {
-            self.menu_request = true;
-            self.pad &= !BTN_SELECT;
-        }
+        engine::KEYBOARD_ONLY.store(!self.handheld && self.sdl.as_ref().is_some_and(|s| s.gc.is_null()), std::sync::atomic::Ordering::Relaxed);
         if front == Some(engine::Front::Logos) && self.pad & BTN_CROSS != 0 { self.pad = self.pad & !BTN_CROSS | BTN_START; }
         let mods = settings::choice().mods;
         if trial_combination(f.stats.vbl) { self.pad |= mods.buttons_value; }
@@ -991,12 +998,6 @@ impl App {
         self.pad = pad;
         if ps2_rt::frame_pacing::PASS.swap(pass, std::sync::atomic::Ordering::Relaxed) != pass { eprintln!("MODS vbl {}: scene skip {}", f.stats.vbl, if pass { "on".into() } else { format!("off ({})", engine::reason_stop()) }); }
         if done_value { let (shown, log) = settings::toggle_speed(); eprintln!("MODS vbl {}: {log}", f.stats.vbl); save_states::announce(shown); }
-        // Two seconds of SELECT + START: the only exit of a console without keyboard.
-        if let Some(n) = self.quit_pad.as_mut() {
-            const OUTPUT: u16 = BTN_SELECT | BTN_START;
-            *n = if self.pad & OUTPUT == OUTPUT { *n + 1 } else { 0 };
-            quit |= *n >= 100;
-        }
         if toggle {
             self.show_stats = !self.show_stats;
         }
@@ -1039,9 +1040,11 @@ impl App {
             self_update::started();
         }
         if let Some(buttons_value) = trial_menu(vbl) { self.trial_menu(vbl, &buttons_value); }
-        if self.menu_request && finished {
+        // The first picture of an updated version: what it brings. Not without a window (trials): nobody would close it.
+        let news = finished && self.sdl.is_some() && news::waiting(settings::choice().seen);
+        if (self.menu_request || news) && finished {
             self.menu_request = false;
-            quit |= self.menu(vbl, &speed);
+            quit |= self.menu(vbl, &speed, news);
         }
 
         act.pad = self.pad;

@@ -42,7 +42,7 @@ fn readme(job: &Job) -> String {
         Target::Linux => "Double-click OpenFayth, or run ./OpenFayth in a terminal.",
         Target::Handheld => {
             "Copy this folder to your handheld and start launch.sh from it.\nThe handheld needs a 64-bit ARM Linux with \
-             SDL2 and OpenGL ES.\nHold Select + Start to quit."
+             SDL2 and OpenGL ES.\nHold Select to open the menu, where you can also quit."
         }
         Target::Android => {
             "Copy OpenFayth.apk and your disc image to your phone or tablet (64-bit ARM, Android 8 or later), then open\n\

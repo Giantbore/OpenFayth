@@ -22,6 +22,9 @@ pub type Gap = [f32; 2];
 const WIDTH: f32 = SCREEN_LOGICAL[0];
 /// A block less than this distance from an edge follows it.
 const NEAR: f32 = 48.0;
+/// Battle, bottom right: the names stand apart from their HP when no coloured band links them. Top of that area, widest gap.
+const TEAM_TOP: f32 = 330.0;
+const TEAM_GAP: f32 = 40.0;
 /// Quads closer than this: same block.
 const JOINED: f32 = 6.0;
 /// A small isolated element (cursor, damage digits) designates a point of the scene: it does not move.
@@ -142,6 +145,15 @@ pub fn gaps_value(file: &[ElementInterface], framing: Framing, margin: f32) -> V
             [0.0; 2]
         };
     }
+    if framing == Framing::Game {
+        // Names of the party: with the HP on their right.
+        let team: Vec<[f32; 4]> = order.iter().filter(|&&i| r[i] == [margin; 2] && boxes[i][1] >= TEAM_TOP).map(|&i| boxes[i]).collect();
+        for &i in &order {
+            let block = blocks[&root_value(&mut chef, i)];
+            let beside = |t: &[f32; 4]| (0.0..=TEAM_GAP).contains(&(t[0] - block[2])) && t[1] < block[3] && block[1] < t[3];
+            if r[i] == [0.0; 2] && block[1] >= TEAM_TOP && block[0] >= WIDTH / 2.0 && team.iter().any(beside) { r[i] = [margin; 2]; }
+        }
+    }
     r
 }
 
@@ -165,6 +177,13 @@ mod tests {
         let f = [q(0.0, 330.0, 130.0, 400.0), q(20.0, 340.0, 60.0, 352.0), q(440.0, 40.0, 496.0, 180.0), q(30.0, 200.0, 50.0, 212.0), q(0.0, 0.0, 512.0, 416.0), q(0.0, 0.0, 512.0, 24.0), q(30.0, 8.0, 100.0, 20.0)];
         assert_eq!(gaps_value(&f, Framing::Game, 86.0), [[-86.0; 2], [-86.0; 2], [86.0; 2], [0.0; 2], [0.0; 2], [-86.0, 86.0], [-86.0; 2]]);
         assert_eq!(gaps_value(&f, Framing::Center, 86.0), [[0.0; 2]; 7]);
+    }
+
+    #[test]
+    fn names_stay_with_their_hp() {
+        // Two names, their HP, and damage over an enemy at the same height.
+        let f = [q(270.0, 352.0, 300.0, 364.0), q(276.0, 374.0, 306.0, 386.0), q(330.0, 350.0, 490.0, 366.0), q(330.0, 368.0, 490.0, 390.0), q(150.0, 360.0, 170.0, 372.0)];
+        assert_eq!(gaps_value(&f, Framing::Game, 86.0), [[86.0; 2], [86.0; 2], [86.0; 2], [86.0; 2], [0.0; 2]]);
     }
 
     #[test]

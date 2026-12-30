@@ -192,15 +192,18 @@ jobs:
           cat > notes.md <<'N'
           One program that builds OpenFayth on your computer from your own Final Fantasy X disc image (European version, `.iso`). Nothing else to install, and no internet connection needed. No game data is included.
 
-          **New in 1.3.2**
+          **New in 1.3.3**
 
-          - **Cheats** (*Mods > Cheats*, all off by default): more gil, invincible party, unlimited MP, overdrive always ready, rare items, one dodge is enough for the lightning bolts, no clock for the butterflies, easier chocobo race. The last two and the rare items have not been played through yet: tell us how they go.
-          - **Sphere grid**: the smoother motion now works there too, instead of falling back to 25 pictures per second.
-          - **Detailed characters** work again with the English disc.
-          - **Help** tab in the menu: short pages on the buttons of your device, the mods, the picture, the saves...
-          - **The version** of the game is always shown in the menu, with the update right under it.
+          - **Hold Select to open the menu**, anywhere, even in the middle of a battle: change a setting or make a save state before the big attack. A short press is still the game's own help. Start then Select is gone.
+          - **Captured monsters** (*Mods*): place by place, how many of each you have, and what is missing to unlock each creation of the Monster Arena.
+          - **Cheats**: Wakka's blitzball prizes (his reels and the Jupiter Sigil) are offered soon, and third place is enough to win them. Not played through yet: tell us how it goes. The Ability Points options are now under Cheats too.
+          - **NVIDIA cards on Linux**: the GPU usage is now read from NVIDIA's own library. We have no such card here: tell us if you still see a "?".
+          - **16:9**: in battle, the names of the party no longer drift away from their HP.
+          - After an update, the game shows once what is new.
 
           **Already have 1.3.0 or later?** No need for the setup: the game offers this update by itself, in its menu. It takes a few seconds. (Linux handhelds: if yours says nothing in 1.3.0, use the setup one more time.)
+
+          **New in 1.3.2**: cheats (gil, invincible party, unlimited MP, overdrives, rare items, lightning bolts, butterflies, chocobo race), smoother sphere grid, Help tab, version shown in the menu.
 
           **New in 1.3.1**: clearer menu, smoother logos and title screen that use the whole screen in 16:9, window that follows the format, the game asks where the disc image is when it is missing, Japanese voices and language files recognised under any name.
 

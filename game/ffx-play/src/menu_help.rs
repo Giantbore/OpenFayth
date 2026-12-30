@@ -29,7 +29,6 @@ fn page(name: [&'static str; 5], about: [&'static str; 5], items: &[([&'static s
 }
 
 fn buttons(d: Device) -> Topic {
-    const START_SELECT: &str = "\u{e00b} \u{e00c}";
     let open = pick(["Ouvrir ce menu", "Open this menu", "Dieses Menü öffnen", "Apri questo menu", "Abrir este menú"]);
     let logos = pick(["Passer les logos", "Skip the logos", "Logos überspringen", "Salta i loghi", "Saltar los logotipos"]);
     let mut items = match d {
@@ -41,8 +40,8 @@ fn buttons(d: Device) -> Topic {
             ("V", pick(["Menu du jeu", "Game menu", "Spielmenü", "Menu del gioco", "Menú del juego"])),
             (pick(["Entrée", "Enter", "Enter", "Invio", "Intro"]), pick(["Pause, passer les logos", "Pause, skip the logos", "Pause, Logos überspringen", "Pausa, salta i loghi", "Pausa, saltar los logotipos"])),
             ("F2", open)],
-        _ => vec![(START_SELECT, open),
-            (ui_text::SELECT, pick(["Ce menu : titre, cinématiques", "This menu: title, cutscenes", "Dieses Menü: Titel, Szenen", "Questo menu: titolo, scene", "Este menú: título, escenas"])),
+        _ => vec![(ui_text::SELECT, pick(["Garder appuyé : ce menu, partout", "Hold it: this menu, anywhere", "Halten: dieses Menü, überall", "Tieni premuto: questo menu, ovunque", "Mantén: este menú, en todas partes"])),
+            (ui_text::SELECT, pick(["Appui court : l'aide du jeu en combat", "Short press: the game's help in battle", "Kurz: die Hilfe des Spiels im Kampf", "Breve: l'aiuto del gioco in battaglia", "Breve: la ayuda del juego en combate"])),
             (ui_text::START, logos)],
     };
     match d {
@@ -51,8 +50,7 @@ fn buttons(d: Device) -> Topic {
             ("F11", pick(["Plein écran", "Full screen", "Vollbild", "Schermo intero", "Pantalla completa"])),
             ("F5", pick(["État daté, à envoyer en cas de bug", "Dated state, to send with a bug report", "Datierter Stand für Fehlerberichte", "Stato datato da inviare per i bug", "Estado con fecha para informar errores"])),
             (pick(["Échap", "Esc", "Esc", "Esc", "Esc"]), pick(["Quitter le jeu", "Quit the game", "Spiel beenden", "Esci dal gioco", "Salir del juego"]))]),
-        Device::Handheld | Device::Android => items.push(
-            (START_SELECT, pick(["Tenus 2 secondes : quitter le jeu", "Held 2 seconds: quit the game", "2 s halten: Spiel beenden", "Tenuti 2 secondi: esci dal gioco", "Mantenidos 2 s: salir del juego"]))),
+        Device::Handheld | Device::Android => {}
     }
     Topic { name: pick(["Les touches", "Buttons", "Tasten", "I tasti", "Los botones"]), items, buttons: true,
         about: pick(["Ouvrir le menu, sauvegarder, quitter.", "Open the menu, save, quit.", "Menü öffnen, speichern, beenden.", "Aprire il menu, salvare, uscire.", "Abrir el menú, guardar, salir."]) }

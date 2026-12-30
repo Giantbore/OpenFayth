@@ -106,7 +106,7 @@ Game controllers known to SDL2 work. On the keyboard:
 
 | Key | Button | | Key | Action |
 |---|---|---|---|---|
-| arrows | D-pad | | F2 | settings menu (also Select during the pause, or Select alone where the game cannot be paused: logos, title screen, cutscenes) |
+| arrows | D-pad | | F2 | settings menu (also Select held for 0.4 s, anywhere; a short press is the game's own button) |
 | W A S D | left stick | | F1 | show or hide the speed in the window title |
 | X, C, Z, V | cross, circle, square, triangle | | F5, F6 | save state (quick, new file) |
 | Enter, Space | Start, Select | | F11 | full screen |

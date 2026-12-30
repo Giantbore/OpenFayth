@@ -2,7 +2,7 @@
 use crate::engine_hooks::original;
 use crate::regs::*;
 use ps2_rt::Ctx;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering::Relaxed};
 
 /// Frequency of random battles, in percent; 0 = none. Story battles do not depend on it.
 pub static ENCOUNTERS: AtomicU16 = AtomicU16::new(100);
@@ -19,11 +19,16 @@ pub static ENEMY_HP: AtomicU16 = AtomicU16::new(100);
 /// Gil won in battle, in percent.
 pub static GIL: AtomicU16 = AtomicU16::new(100);
 /// The cheats that are only on or off, in the order of `Cheat`.
-pub static CHEATS: [AtomicBool; 7] = [const { AtomicBool::new(false) }; 7];
+pub static CHEATS: [AtomicBool; 8] = [const { AtomicBool::new(false) }; 8];
+/// How many of each monster the Monster Arena has received, for the menu.
+pub static CAPTURES: [AtomicU8; 139] = [const { AtomicU8::new(0) }; 139];
+/// First four letters of the game's name for the current map: its area.
+pub static ZONE: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cheat { /** The party loses no HP in battle. */ Invincible, /** Spells use up no MP. */ Magic, /** Overdrive gauges always full. */ Overdrive, /** Enemies always leave their rare item. */ RareItems,
-    /** Thunder Plains: one bolt avoided is worth two hundred in a row. */ Lightning, /** Macalania: the time of the butterfly hunt stands still. */ Butterflies, /** Calm Lands: one balloon is enough to win the race in zero seconds. */ Race }
+    /** Thunder Plains: one bolt avoided is worth two hundred in a row. */ Lightning, /** Macalania: the time of the butterfly hunt stands still. */ Butterflies, /** Calm Lands: one balloon is enough to win the race in zero seconds. */ Race,
+    /** Luca: Wakka's prizes are offered at once, and the first three places win them. */ Blitzball }
 
 pub const MS_BATTLE_ENCOUNT_EXE: u32 = 0x001a_e658;
 pub const MS_MENU_CHECK_LOOK: u32 = 0x001d_c100;
@@ -108,8 +113,8 @@ fn word(ram: &[u8], a: usize) -> usize { ram.get(a..a + 4).map_or(0, |b| u32::fr
 fn write(ram: &mut [u8], a: usize, v: &[u8]) { if let Some(place) = ram.get_mut(a..a + v.len()) { place.copy_from_slice(v); } }
 
 /// One number of an event script: place of the instruction (from the start of the code), its original bytes around it,
-/// place of the number among them, value with the cheat. The scripts have the same code on every European disc.
-struct Patch { event: u16, cheat: Cheat, at: usize, before: &'static [u8], number: usize, value: u8 }
+/// place of the number (two bytes) among them, value with the cheat. The scripts have the same code on every European disc.
+struct Patch { event: u16, cheat: Cheat, at: usize, before: &'static [u8], number: usize, value: u16 }
 
 /// "take 1 off the tenths": 0 instead.
 const fn clock(at: usize) -> Patch { Patch { event: 241, cheat: Cheat::Butterflies, at, before: &[0x9f, 0x32, 0, 0xae, 1, 0, 0x15], number: 4, value: 0 } }
@@ -118,28 +123,46 @@ const fn balloons(at: usize) -> Patch { Patch { event: 223, cheat: Cheat::Race, 
 /// "add 3 seconds per bird": 0 instead.
 const fn birds(at: usize) -> Patch { Patch { event: 223, cheat: Cheat::Race, at, before: &[0x9f, 0x89, 0, 0xae, 3, 0, 0x16, 0x14], number: 4, value: 0 } }
 
-const PATCHES: [Patch; 10] = [clock(0x7983), clock(0x79f9), balloons(134_258), balloons(138_727), balloons(143_196), balloons(147_665),
-    birds(134_266), birds(138_735), birds(143_204), birds(147_673)];
+/// A number of the script that draws the prizes of the league and of the tournament.
+const fn prizes(at: usize, before: &'static [u8], value: u16) -> Patch { Patch { event: 347, cheat: Cheat::Blitzball, at, before, number: 4, value } }
+
+const PATCHES: [Patch; 13] = [clock(0x7983), clock(0x79f9), balloons(134_258), balloons(138_727), balloons(143_196), balloons(147_665),
+    birds(134_266), birds(138_735), birds(143_204), birds(147_673),
+    // "more than 249 battles fought by Wakka", "more than 449": more than 0. Then "one chance in two": always.
+    prizes(52_350, &[0xb5, 0xab, 0x01, 0xae, 0xf9, 0, 0x0a], 0), prizes(58_809, &[0xb5, 0xab, 0x01, 0xae, 0xc1, 0x01, 0x0a], 0), prizes(52_375, &[0xb0, 0x70, 0x01, 0xae, 2, 0, 0xb5, 0xa6, 0, 0xae, 0, 0], 1)];
 
 /// To call at the end of each picture.
-pub fn cheats(ram: &mut [u8]) { apply_cheats(ram, &|k| CHEATS[k as usize].load(Relaxed)) }
+pub fn cheats(ram: &mut [u8]) {
+    apply_cheats(ram, &|k| CHEATS[k as usize].load(Relaxed));
+    const RECEIVED: usize = 0x0031_d6dc;
+    if let Some(received) = ram.get(RECEIVED..RECEIVED + CAPTURES.len()) { for (place, n) in CAPTURES.iter().zip(received) { place.store(*n, Relaxed); } }
+    // The script opens with the place of the map's name.
+    let script = word(ram, SCRIPT) & 0x1ff_ffff;
+    if script != 0 { ZONE.store(word(ram, script + word(ram, script + 12)) as u32, Relaxed); }
+}
+
+/// Script of the current map.
+const SCRIPT: usize = 0x0058_d498;
 
 fn apply_cheats(ram: &mut [u8], on: &dyn Fn(Cheat) -> bool) {
     const EVENT: usize = 0x0031_94d0;
-    const SCRIPT: usize = 0x0058_d498;
     // Switches left in the game by its developers.
     for (a, cheat) in [(0x0031_7319, Cheat::Invincible), (0x0031_7321, Cheat::Magic), (0x0031_7331, Cheat::RareItems)] { write(ram, a, &[on(cheat) as u8]); }
     fighters(ram, on);
     let event = (word(ram, EVENT) & 0xffff) as u16;
     if matches!(event, 140 | 162 | 263) && on(Cheat::Lightning) { lightning(ram); }
+    if on(Cheat::Blitzball) { blitzball(ram); }
     let script = word(ram, SCRIPT) & 0x1ff_ffff;
     if script == 0 { return; }
     let code = script + word(ram, script + 0x30);
     for p in PATCHES.iter().filter(|p| p.event == event) {
         let Some(found) = ram.get_mut(code + p.at..code + p.at + p.before.len()) else { continue };
         // The script being loaded, or another one: nothing is touched.
-        if !found.iter().zip(p.before).enumerate().all(|(i, (a, b))| a == b || i == p.number && *a == p.value) { continue; }
-        found[p.number] = if on(p.cheat) { p.value } else { p.before[p.number] };
+        let (number, new) = (p.number..p.number + 2, p.value.to_le_bytes());
+        let known = found[number.clone()] == p.before[number.clone()] || found[number.clone()] == new;
+        if !known || found.iter().zip(p.before).enumerate().any(|(i, (a, b))| a != b && !number.contains(&i)) { continue; }
+        let value = if on(p.cheat) { new } else { [p.before[p.number], p.before[p.number + 1]] };
+        found[number].copy_from_slice(&value);
     }
 }
 
@@ -167,6 +190,19 @@ fn lightning(ram: &mut [u8]) {
     for (a, bits) in [(0x208, 0x3f), (0x207, 2)] { if let Some(v) = ram.get_mut(VARIABLES + a) { *v |= bits; } }
 }
 
+/// The prizes that the game draws one after the other for Wakka (Attack Reels, Status Reels, Aurochs Reels, then the Jupiter
+/// Sigil) are first prizes: the second and third places give the same one.
+fn blitzball(ram: &mut [u8]) {
+    const VARIABLES: usize = 0x0031_96bc;
+    // 1, 3, 5, 7: one of them is offered; even: won, or none yet.
+    if !matches!(word(ram, VARIABLES + 0x24c), 1 | 3 | 5 | 7) { return; }
+    // League, then tournament: the prizes of the three places.
+    for prizes in [VARIABLES + 0x1810, VARIABLES + 0x1816] {
+        let Some(first) = ram.get(prizes..prizes + 2).map(|b| [b[0], b[1]]) else { return };
+        if matches!(u16::from_le_bytes(first), 24 | 287..=289) { write(ram, prizes + 2, &first); write(ram, prizes + 4, &first); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,13 +213,13 @@ mod tests {
         let (script, code) = (0x0100_0000usize, 0x40usize);
         write(&mut ram, 0x0058_d498, &(script as u32).to_le_bytes());
         write(&mut ram, script + 0x30, &(code as u32).to_le_bytes());
-        for event in [241u16, 223] {
+        for event in [241u16, 223, 347] {
             write(&mut ram, 0x0031_94d0, &event.to_le_bytes());
             for p in PATCHES.iter().filter(|p| p.event == event) { write(&mut ram, script + code + p.at, p.before); }
             let original = ram.clone();
-            apply_cheats(&mut ram, &|k| matches!(k, Cheat::Butterflies | Cheat::Race));
-            for p in PATCHES.iter().filter(|p| p.event == event) { assert_eq!(ram[script + code + p.at + p.number], p.value); }
-            assert_eq!(ram.iter().zip(&original).filter(|(a, b)| a != b).count(), PATCHES.iter().filter(|p| p.event == event).count());
+            apply_cheats(&mut ram, &|k| matches!(k, Cheat::Butterflies | Cheat::Race | Cheat::Blitzball));
+            for p in PATCHES.iter().filter(|p| p.event == event) { assert_eq!(ram[script + code + p.at + p.number..][..2], p.value.to_le_bytes()); }
+            assert_eq!(ram.iter().zip(&original).filter(|(a, b)| a != b).count(), if event == 347 { 4 } else { PATCHES.iter().filter(|p| p.event == event).count() });
             apply_cheats(&mut ram, &|_| false);
             assert!(ram == original);
         }
@@ -199,6 +235,20 @@ mod tests {
         ram[0x0031_96bc + 0x212] = 1;
         apply_cheats(&mut ram, &on);
         assert_eq!((ram[0x0031_96bc + 0x208], ram[0x0031_96bc + 0x207], ram[0x0031_96bc + 0x214]), (0x3f, 2, 200));
+    }
+
+    #[test]
+    fn prizes_of_wakka() {
+        let mut ram = vec![0u8; 0x0080_0000];
+        let on = |k| k == Cheat::Blitzball;
+        write(&mut ram, 0x0031_96bc + 0x1816, &[287u16, 5, 6].map(u16::to_le_bytes).concat());
+        write(&mut ram, 0x0031_96bc + 0x1810, &[7u16, 8, 9].map(u16::to_le_bytes).concat());
+        let before = ram.clone();
+        apply_cheats(&mut ram, &on);
+        assert!(ram == before, "nothing is offered yet");
+        ram[0x0031_96bc + 0x24c] = 1;
+        apply_cheats(&mut ram, &on);
+        assert_eq!(ram[0x0031_96bc + 0x1810..][..12], [7u16, 8, 9, 287, 287, 287].map(u16::to_le_bytes).concat());
     }
 
     #[test]

@@ -10,7 +10,7 @@ static DEPART: std::sync::Once = std::sync::Once::new();
 pub fn occupation() -> Option<u32> {
     DEPART.call_once(|| {
         let _ = std::thread::Builder::new().name("gpu".into()).spawn(|| {
-            let Some(mut reading) = source() else { return };
+            let Some(mut reading) = nvidia().or_else(source) else { return };
             loop {
                 std::thread::sleep(Duration::from_millis(500));
                 VALUE.store(reading().map_or(UNKNOWN, |v| (v.round() as u32).min(100)), Relaxed);
@@ -29,6 +29,35 @@ fn count_data(text_value: &str, key_value: &str) -> Option<f64> {
     let start_data = next_here.find(|c: char| c.is_ascii_digit())?;
     let end_value = next_here[start_data..].find(|c: char| !c.is_ascii_digit() && c != '.').map_or(next_here.len(), |f| start_data + f);
     next_here[start_data..end_value].parse().ok()
+}
+
+/// NVIDIA cards: their driver comes with its own library (NVML) and gives nothing to the usual places of Linux. Only if the
+/// game draws on such a card: a laptop may have two.
+fn nvidia() -> Option<Reading> {
+    const MAKER: u32 = 0x10de;
+    let since = std::time::Instant::now();
+    while ffx_engine::VENDOR.load(Relaxed) == 0 && since.elapsed() < Duration::from_secs(20) { std::thread::sleep(Duration::from_millis(200)); }
+    if ffx_engine::VENDOR.load(Relaxed) != MAKER { return None; }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Load { gpu: u32, memory: u32 }
+    type Init = unsafe extern "C" fn() -> i32;
+    type Handle = unsafe extern "C" fn(u32, *mut *mut std::ffi::c_void) -> i32;
+    type Rates = unsafe extern "C" fn(*mut std::ffi::c_void, *mut Load) -> i32;
+    // SAFETY: nvml.h signatures; the library lives until the end of the program.
+    unsafe {
+        let names: &[&str] = if cfg!(windows) { &["nvml.dll", "C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvml.dll"] } else { &["libnvidia-ml.so.1", "libnvidia-ml.so"] };
+        let Some(library) = names.iter().find_map(|n| libloading::Library::new(n).ok()) else { println!("GPU usage: NVIDIA's library not found"); return None; };
+        let library: &'static libloading::Library = Box::leak(Box::new(library));
+        let start = library.get::<Init>(b"nvmlInit_v2\0").ok()?;
+        let handle = library.get::<Handle>(b"nvmlDeviceGetHandleByIndex_v2\0").ok()?;
+        let rates = library.get::<Rates>(b"nvmlDeviceGetUtilizationRates\0").ok()?;
+        let mut card = std::ptr::null_mut();
+        if start() != 0 || handle(0, &mut card) != 0 || rates(card, &mut Load::default()) != 0 { println!("GPU usage: refused by NVIDIA's library"); return None; }
+        println!("GPU usage read from NVIDIA's library");
+        let card = card as usize;
+        Some(Box::new(move || { let mut load = Load::default(); (rates(card as *mut _, &mut load) == 0).then_some(load.gpu as f64) }))
+    }
 }
 
 #[cfg(not(windows))]

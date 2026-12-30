@@ -7,16 +7,16 @@ use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex};
 
 /// Player choices. `aniso`: 1 = original filter.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Choice { /** Rows of the internal picture: see `RESOLUTIONS`. */ pub lines_value: u16, pub wide_value: bool, pub smooth: bool, /** The window opens full screen, as the player left it. */ pub full_screen: bool, pub aniso: u16, /** Textures of the player's pack. */ pub hd: bool, /** Shadows cast by the game's light. */ pub shadows_value: bool, pub shadow: ffx_engine::shadows::Choice, /** Scene computed one notch lower, then enlarged by FSR 1. */ pub fsr: bool, /** FPS corner, 0 = hidden: see `COINS`. */ pub fps: u8, /** Shows during the logos how to open the menu. */ pub menu_hint: bool, /** Ask at the start whether a newer version exists. */ pub updates: bool, /** Text font: 0 = the game's, otherwise `police_nette::NAMES`. */ pub font_value: u8, /** Where that font applies: subtitles, menus, icons and damage. */ pub font_scope: [bool; 3], /** Pictures per second displayed, with in-between pictures; 0 = the game's own. */ pub smooth_value: u16, /** Volumes in percent: master, music, sound effects, voices. */ pub volumes: [u8; 4], /** Japanese voices, if their file is there: see `ffx_assets::language_value`. */ pub japanese_value: bool, /** Text language: 0 = the disc's, else `Language::id` of a pack; applied at once, see `live_language`. */ pub language: u8, /** Mods: see `Mods`. */ pub mods: Mods }
+pub struct Choice { /** Rows of the internal picture: see `RESOLUTIONS`. */ pub lines_value: u16, pub wide_value: bool, pub smooth: bool, /** The window opens full screen, as the player left it. */ pub full_screen: bool, pub aniso: u16, /** Textures of the player's pack. */ pub hd: bool, /** Shadows cast by the game's light. */ pub shadows_value: bool, pub shadow: ffx_engine::shadows::Choice, /** Scene computed one notch lower, then enlarged by FSR 1. */ pub fsr: bool, /** FPS corner, 0 = hidden: see `COINS`. */ pub fps: u8, /** Shows during the logos how to open the menu. */ pub menu_hint: bool, /** Ask at the start whether a newer version exists. */ pub updates: bool, /** Text font: 0 = the game's, otherwise `police_nette::NAMES`. */ pub font_value: u8, /** Where that font applies: subtitles, menus, icons and damage. */ pub font_scope: [bool; 3], /** Pictures per second displayed, with in-between pictures; 0 = the game's own. */ pub smooth_value: u16, /** Volumes in percent: master, music, sound effects, voices. */ pub volumes: [u8; 4], /** Japanese voices, if their file is there: see `ffx_assets::language_value`. */ pub japanese_value: bool, /** Text language: 0 = the disc's, else `Language::id` of a pack; applied at once, see `live_language`. */ pub language: u8, /** Mods: see `Mods`. */ pub mods: Mods, /** Last version whose news were shown: see `news`. */ pub seen: u32 }
 
 /// Optional aids: they change the game's rules. `encounters` and `speed` in percent.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Mods { pub encounters: u16, pub sensor: bool, pub ap_all: bool, /** Multipliers in percent: damage dealt, resistance of the party, AP earned, strength of the enemies. */ pub damage: u16, pub defense: u16, pub ap: u16, pub enemies: u16, /** Resistance of the enemies: their HP do not change, they lose less at each hit. */ pub enemy_hp: u16, /** The main characters always wear their detailed model. */ pub detailed: bool, /** Cross held during a cutscene: it scrolls without a picture. */ pub skip_value: bool, /** Speed triggered by `buttons_value`. */ pub speed: u16, /** Buttons to hold together. */ pub buttons_value: u16, /** Gil won in battle, in percent. */ pub gil: u16, /** In the order of `ffx_rewritten::mods::Cheat`. */ pub cheats: [bool; 7] }
+pub struct Mods { pub encounters: u16, pub sensor: bool, pub ap_all: bool, /** Multipliers in percent: damage dealt, resistance of the party, AP earned, strength of the enemies. */ pub damage: u16, pub defense: u16, pub ap: u16, pub enemies: u16, /** Resistance of the enemies: their HP do not change, they lose less at each hit. */ pub enemy_hp: u16, /** The main characters always wear their detailed model. */ pub detailed: bool, /** Cross held during a cutscene: it scrolls without a picture. */ pub skip_value: bool, /** Speed triggered by `buttons_value`. */ pub speed: u16, /** Buttons to hold together. */ pub buttons_value: u16, /** Gil won in battle, in percent. */ pub gil: u16, /** In the order of `ffx_rewritten::mods::Cheat`. */ pub cheats: [bool; 8] }
 
 impl Mods {
-    pub const NONE: Mods = Mods { encounters: 100, sensor: false, ap_all: false, damage: 100, defense: 100, ap: 100, enemies: 100, enemy_hp: 100, detailed: false, skip_value: false, speed: 100, buttons_value: BTN_SQUARE | BTN_R2, gil: 100, cheats: [false; 7] };
+    pub const NONE: Mods = Mods { encounters: 100, sensor: false, ap_all: false, damage: 100, defense: 100, ap: 100, enemies: 100, enemy_hp: 100, detailed: false, skip_value: false, speed: 100, buttons_value: BTN_SQUARE | BTN_R2, gil: 100, cheats: [false; 8] };
     /// Names in the settings file.
-    const CHEATS: [&'static str; 7] = ["cheat_invincible", "cheat_magic", "cheat_overdrive", "cheat_rare_items", "cheat_lightning", "cheat_butterflies", "cheat_race"];
+    const CHEATS: [&'static str; 8] = ["cheat_invincible", "cheat_magic", "cheat_overdrive", "cheat_rare_items", "cheat_lightning", "cheat_butterflies", "cheat_race", "cheat_blitzball"];
     pub const ENCOUNTERS: [u16; 4] = [100, 50, 0, 200];
     pub const MULTIPLIERS: [u16; 6] = [100, 150, 200, 300, 500, 1000];
     pub const ENEMIES: [u16; 5] = [100, 150, 200, 300, 50];
@@ -110,6 +110,7 @@ impl Choice {
                 "mod_damage" => c.mods.damage = multiplier(v),
                 "mod_defense" => c.mods.defense = multiplier(v),
                 "mod_ap" => c.mods.ap = multiplier(v),
+                "news_seen" => c.seen = v,
                 "cheat_gil" => c.mods.gil = multiplier(v),
                 k if Mods::CHEATS.contains(&k) => c.mods.cheats[Mods::CHEATS.iter().position(|n| *n == k).unwrap()] = v != 0,
                 // Until 1.2.5, one setting did both: the other one follows it unless it is written after.
@@ -136,7 +137,7 @@ impl Choice {
         format!("resolution={}\nfull_screen={}\nwidescreen={}\nantialias={}\nanisotropy={}\nhd_textures={}\nshadows={}\nfsr={}\nfps_counter={}\nmenu_hint={}\ncheck_updates={}\nfont={}\nframe_rate={}\njapanese_voices={}\nlanguage={}\n", self.lines_value, self.full_screen as u8, self.wide_value as u8, self.smooth as u8, self.aniso, self.hd as u8, self.shadows_value as u8, self.fsr as u8, self.fps, self.menu_hint as u8, self.updates as u8, self.font_value, self.smooth_value, self.japanese_value as u8, self.language) + &std::iter::zip(VOLUMES, self.volumes).map(|(n, v)| format!("{n}={v}\n")).collect::<String>()
             + &format!("shadows_on_characters={}\nshadows_by_characters={}\nshadows_by_scenery={}\nshadow_strength={}\n", self.shadow.on_characters as u8, self.shadow.of_characters as u8, self.shadow.of_scenery as u8, self.shadow.force)
             + &format!("mod_encounters={}\nmod_sensor={}\nmod_ap_all={}\nmod_detailed={}\nmod_skip={}\nmod_speed={}\nmod_buttons={}\nmod_damage={}\nmod_defense={}\nmod_ap={}\nmod_enemies={}\nmod_enemy_hp={}\n", m.encounters, m.sensor as u8, m.ap_all as u8, m.detailed as u8, m.skip_value as u8, m.speed, m.buttons_value, m.damage, m.defense, m.ap, m.enemies, m.enemy_hp)
-            + &format!("cheat_gil={}\n", m.gil) + &std::iter::zip(Mods::CHEATS, m.cheats).map(|(n, v)| format!("{n}={}\n", v as u8)).collect::<String>()
+            + &format!("news_seen={}\ncheat_gil={}\n", self.seen, m.gil) + &std::iter::zip(Mods::CHEATS, m.cheats).map(|(n, v)| format!("{n}={}\n", v as u8)).collect::<String>()
             + &format!("font_subtitles={}\nfont_menus={}\nfont_icons={}\n", self.font_scope[0] as u8, self.font_scope[1] as u8, self.font_scope[2] as u8)
     }
 }
@@ -156,8 +157,8 @@ pub fn languages() -> &'static (Option<Language>, Vec<Language>) {
 /// Choices in force.
 pub fn choice() -> Choice {
     *CHOICE.lock().unwrap().get_or_insert_with(|| {
-        let depart = Choice { lines_value: lines_value(std::env::var("FFX_NATIVE_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1)), wide_value: *ps2_rt::FFX_169, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], smooth_value: 0, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE };
-        let c = { crate::earlier::carry_over(&file_value(), &crate::save_states::folder()); std::fs::read_to_string(file_value()) }.map_or(depart, |t| Choice::read_data(&t, depart));
+        let depart = Choice { lines_value: lines_value(std::env::var("FFX_NATIVE_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1)), wide_value: *ps2_rt::FFX_169, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], smooth_value: 0, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 };
+        let c = { crate::earlier::carry_over(&file_value(), &crate::save_states::folder()); std::fs::read_to_string(file_value()) }.map_or(Choice { seen: crate::news::CURRENT, ..depart }, |t| Choice::read_data(&t, depart));
         apply(&c);
         c
     })
@@ -197,6 +198,32 @@ impl Trigger {
         self.held_value = done_value || self.held_value && buttons & m.buttons_value != 0;
         // A single button also keeps its role in the game.
         (if self.held_value && m.buttons_value.count_ones() > 1 { buttons & !m.buttons_value } else { buttons }, done_value)
+    }
+}
+
+/// SELECT: a short press is the game's own button (help in battle), held it opens our menu, anywhere and at any time. The
+/// game only learns of the short press when the button is released: the menu opens without anything else happening.
+#[derive(Default)]
+pub struct SelectKey { from: Option<std::time::Instant>, /** The menu opened: ignored until released. */ used: bool, /** Turns during which the game still sees the short press. */ given: u8 }
+
+impl SelectKey {
+    const HELD: std::time::Duration = std::time::Duration::from_millis(400);
+    /// The game reads its buttons once per picture, at worst every second turn.
+    const GIVEN: u8 = 4;
+    /// One turn: buttons pressed; returns those the game must see, and true if the menu opens.
+    pub fn turn(&mut self, buttons: u16, now: std::time::Instant) -> (u16, bool) {
+        let rest = buttons & !BTN_SELECT;
+        if buttons & BTN_SELECT == 0 {
+            if self.from.take().is_some() && !self.used { self.given = Self::GIVEN; }
+            self.used = false;
+            let give = self.given > 0;
+            self.given = self.given.saturating_sub(1);
+            return (if give { rest | BTN_SELECT } else { rest }, false);
+        }
+        let open = !self.used && now.duration_since(*self.from.get_or_insert(now)) >= Self::HELD;
+        self.used |= open;
+        if open { self.given = 0; }
+        (rest, open)
     }
 }
 
@@ -264,10 +291,9 @@ pub const FPS_SIZE: [f32; 2] = [232.0, 20.0];
 
 /// How to open the menu, shown during the logos. With a keyboard only, F2 opens it at any time.
 pub fn image_hint(keyboard: bool) -> Image {
-    use crate::ui_text::{pick, F2, SELECT, START};
+    use crate::ui_text::{pick, F2, SELECT};
     let text = if keyboard { format!("{F2}  Menu") } else {
-        pick(["{e}  Menu     En jeu :  {a}  puis  {e}", "{e}  Menu     In game:  {a}  then  {e}", "{e}  Menü     Im Spiel:  {a}  dann  {e}",
-            "{e}  Menu     In gioco:  {a}  poi  {e}", "{e}  Menú     En partida:  {a}  y luego  {e}"]).replace("{e}", SELECT).replace("{a}", START)
+        pick(["Menu :  garder {e} appuyé", "Menu:  hold {e}", "Menü:  {e} gedrückt halten", "Menu:  tieni premuto {e}", "Menú:  mantén {e}"]).replace("{e}", SELECT)
     };
     pill(&text)
 }
@@ -303,8 +329,8 @@ mod tests {
 
     #[test]
     fn choice_guards_and_reread() {
-        let d = Choice { lines_value: 416, wide_value: false, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], smooth_value: 0, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE };
-        let c = Choice { lines_value: 1080, wide_value: true, smooth: true, full_screen: true, aniso: 8, fps: 4, menu_hint: false, updates: false, font_value: 8, font_scope: [false, true, false], smooth_value: 144, volumes: [0, 50, 100, 10], japanese_value: true, language: 3, hd: true, shadows_value: true, shadow: ffx_engine::shadows::Choice { on_characters: true, of_characters: false, of_scenery: false, force: 2 }, fsr: true, mods: Mods { encounters: 0, sensor: true, ap_all: true, damage: 150, defense: 200, ap: 1000, enemies: 50, enemy_hp: 500, detailed: true, skip_value: true, speed: 200, buttons_value: BTN_L3, gil: 300, cheats: [true, false, true, false, false, true, true] } };
+        let d = Choice { lines_value: 416, wide_value: false, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], smooth_value: 0, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 };
+        let c = Choice { lines_value: 1080, wide_value: true, smooth: true, full_screen: true, aniso: 8, fps: 4, menu_hint: false, updates: false, font_value: 8, font_scope: [false, true, false], smooth_value: 144, volumes: [0, 50, 100, 10], japanese_value: true, language: 3, hd: true, shadows_value: true, shadow: ffx_engine::shadows::Choice { on_characters: true, of_characters: false, of_scenery: false, force: 2 }, fsr: true, mods: Mods { encounters: 0, sensor: true, ap_all: true, damage: 150, defense: 200, ap: 1000, enemies: 50, enemy_hp: 500, detailed: true, skip_value: true, speed: 200, buttons_value: BTN_L3, gil: 300, cheats: [true, false, true, false, false, true, true, true] }, seen: 10303 };
         assert_eq!(Choice::read_data(&c.text_value(), d), c);
         // Damaged file: bounds respected, the rest ignored.
         assert_eq!(Choice::read_data("resolution=99999\nanisotropy=5\nwidescreen=oui\n???", d), Choice { lines_value: 2160, aniso: 4, ..d });
@@ -355,6 +381,19 @@ mod tests {
         // Held since exploration or option off: nothing.
         assert_eq!([a(1500), a(9000)].map(|t| p.turn(BTN_CROSS, true, Player, t)), [(BTN_CROSS, false); 2]);
         assert_eq!([a(9100), a(19000)].map(|t| p.turn(BTN_CROSS, false, Play, t)), [(BTN_CROSS, false); 2]);
+    }
+
+    #[test]
+    fn select_short_and_held() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut k = SelectKey::default();
+        // Short: nothing while it is down, then the game's button for a few pictures.
+        assert_eq!([0, 200, 380].map(|t| k.turn(BTN_SELECT | BTN_L1, at(t))), [(BTN_L1, false); 3]);
+        assert_eq!((0..6).filter(|i| k.turn(0, at(390 + i)).0 == BTN_SELECT).count(), 4);
+        // Held: the menu, once, and the game sees nothing, even after the release.
+        assert_eq!([1000, 1390, 1400, 1420, 9000].map(|t| k.turn(BTN_SELECT, at(t))), [(0, false), (0, false), (0, true), (0, false), (0, false)]);
+        assert_eq!([9010, 9020].map(|t| k.turn(0, at(t))), [(0, false); 2]);
     }
 
     #[test]

@@ -26,14 +26,15 @@ That's all. There is nothing else to install.
 ## In the game
 
 - Plug in a controller, or use the keyboard: arrows to move, **X** to confirm, **C** to cancel, **Enter** for Start.
-- **F2**, or **Select** while the game is paused, opens the **settings**: picture size, 16:9, smoother motion, language, fonts, speed-up,
+- **Hold Select** (or press **F2**) to open the **settings**, anywhere, even in the middle of a battle: picture size, 16:9, smoother motion, language, fonts, speed-up,
   skipping cutscenes, save states...
 - **HD characters, straight from your disc**: *Mods > Detailed models* gives Tidus, Yuna, Auron, Kimahri, Wakka, Lulu and Rikku the detailed
   models of the cutscenes everywhere, in exploration and in battle. Nothing to download, off by default.
-- **Easier or harder**: *Mods* also has the strength and the HP of the enemies, and multipliers for the damage dealt, the party's defense and the AP
-  earned. All off by default.
-- **Less grind**: *Mods > Cheats* has more gil, an invincible party, unlimited MP, overdrives always ready, and shortcuts for the lightning bolts,
-  the butterflies and the chocobo race. All off by default.
+- **Easier or harder**: *Mods* also has the strength and the HP of the enemies, and multipliers for the damage dealt and the party's defense.
+  All off by default.
+- **Less grind**: *Mods > Cheats* has more gil and AP, an invincible party, unlimited MP, overdrives always ready, and shortcuts for the lightning bolts,
+  the butterflies, the chocobo race and Wakka's blitzball prizes. All off by default.
+- **Captured monsters**: *Mods > Captured monsters* shows, place by place, how many of each you have, and what the Monster Arena still needs.
 - Save with the game's own save spheres. Save states are handy, but may stop working in a later version.
 
 ## Common questions
