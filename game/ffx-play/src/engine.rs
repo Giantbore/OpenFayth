@@ -794,6 +794,26 @@ pub fn reason_stop() -> String {
 /// Game pause screen (`TkMenuPause`): the frozen scene is darkened there.
 pub fn game_in_pause() -> bool { scene_frozen().is_some_and(|f| f[1] < 128) }
 
+/// `--display-test`: draws a few plain pictures in the window, without a disc. Says which driver did it.
+pub fn display_test(display: Option<Display>, size: [u32; 2]) -> Result<String, String> {
+    let Some(Display::System(p)) = display else { return Err("no display handles".into()) };
+    let (engine, screen) = open_data(false, Some((p.0, p.1)))?;
+    let mut screen = screen.ok_or("no display surface")?;
+    screen.resize(&engine.device, size);
+    for n in 0..120 {
+        let image = screen.image_next(&engine.device).map_err(|e| format!("picture {n}: {e}"))?;
+        let view = Presentation::view_value(&image);
+        let mut orders = engine.device.create_command_encoder(&Default::default());
+        let color = wgpu::Color { r: 0.1, g: n as f64 / 120.0, b: 0.6, a: 1.0 };
+        orders.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store } })], ..Default::default() });
+        engine.file.submit([orders.finish()]);
+        image.present();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Ok(format!("{}, {}x{}, {:?}", engine.name_value, size[0], size[1], screen.format()))
+}
+
 /// Engine and display surface in the system window (or off-screen without handles).
 fn open_data(gl: bool, handles: Option<(RawDisplayHandle, RawWindowHandle)>) -> Result<(Engine, Option<Presentation<'static>>), String> {
     let (engine_value, surface) = Engine::with_window(gl, handles)?;
@@ -1005,6 +1025,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         let with_effects = c.and_then(|c| c.textures.as_ref()).map(|t| effects_layer.prepare(&engine_value, t, &d.state_value.sprites, SCREEN)).is_some();
         let with_halos = d.state_value.scene_3d && !d.state_value.halos.is_empty() && c.and_then(|c| c.textures.as_ref())
             .is_some_and(|t| halos_layer.get_or_insert_with(|| weather::HalosLayer::new_data(&engine_value)).prepare(&engine_value, t, &d.state_value.halos, SCREEN) > 0);
+        let module = d.state_value.textures_sorts.is_some().then(std::time::Instant::now);
         if let Some(mut t) = d.state_value.textures_sorts.take() {
             if let Some((file_value, markers)) = t.a_restore.take() {
                 let resumed = iso.read_data(file_value).is_ok_and(|m| t.restore(&m, &markers));
@@ -1027,6 +1048,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
                 if let Some(r) = &mut rolls_layer { r.forget_image(tex0); }
             }
         }
+        if let (Some(m), true) = (module, std::env::var_os("FFX_ENGINE_LOG").is_some()) { eprintln!("ENGINE effect module vbl {} ready in {:.1} ms", d.vbl, m.elapsed().as_secs_f64() * 1e3); }
         // Blur of the combat effects: they redraw the picture displayed on the previous turn.
         let blur_spells = d.state_value.sorts.iter().any(|s| s.tex0 == effects::TEX0_PREVIOUS);
         if let Some(shown_data) = d.state_value.photo_effects { eprintln!("ENGINE effect snapshot vbl {} shown={shown_data}", d.vbl); }
@@ -1288,6 +1310,9 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         cpu += t.elapsed();
         images += 1;
         // About every 20 s: enough to judge the speed of the engine in the user's log.
+        if images % 500 == 0 && std::env::var_os("FFX_ENGINE_LOG").is_some() {
+            eprintln!("ENGINE memory vbl={} {} {} sent={}", d.vbl, characters_value.memory(), textures_sorts.as_ref().map_or(String::new(), |t| t.memory()), spells_layer.sent());
+        }
         if images % 500 == 0 { eprintln!("ENGINE frames={images} skipped={} cpu_per_frame={:.2}ms", progress.skipped.load(Ordering::Relaxed), cpu.as_secs_f64() * 1e3 / images as f64); }
         if let Some(f) = d.ppm {
             write_screen(&engine_value, &mut filters, final_value, post.widen, f);
@@ -1453,6 +1478,11 @@ impl<'a> NextValue<'a> {
             join_value = (!p.isolated && !isolated && joinable(&p.image.state_value, &image.state_value) && !analyse.cutoff).then_some(analyse.skipped_value);
             let target_value = (image.vbl - p.image.vbl).min(3) as f64 + 0.25;
             self.lag += 0.25 * (target_value - self.lag);
+        }
+        if join_value.is_none() && std::env::var_os("FFX_ENGINE_LOG").is_some() {
+            if let Some(p) = self.steps_value.back() {
+                eprintln!("ENGINE smoothness: nothing between {} and {}: {} joinable={}", p.image.vbl, image.vbl, why.unwrap_or("cut"), joinable(&p.image.state_value, &image.state_value));
+            }
         }
         self.note_alone(why.unwrap_or(if join_value.is_none() { "cut" } else { "" }));
         let now_value = self.now_value();
@@ -1636,6 +1666,17 @@ fn blend_state(state_value: &mut ImageState, a: &ImageState, b: &mut ImageState,
 /// Handles of the SDL2 window (`SDL_GetWindowWMInfo`). `None` if the video system is not recognised.
 /// C structure: version (3 bytes), subsystem (u32 at +4), pointers from +8.
 pub fn handles_sdl(lib: &libloading::Library, window: *mut std::ffi::c_void) -> Option<Handles> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: public SDL2 signatures; the view and its layer live as long as the window.
+    unsafe {
+        let view = lib.get::<unsafe extern "C" fn(*mut std::ffi::c_void) -> *mut std::ffi::c_void>(b"SDL_Metal_CreateView\0").ok()?(window);
+        if view.is_null() { return None; }
+        let layer = lib.get::<unsafe extern "C" fn(*mut std::ffi::c_void) -> *mut std::ffi::c_void>(b"SDL_Metal_GetLayer\0").ok()?(view);
+        // `Engine::with_window` takes the drawing layer in place of the view.
+        return Some(Handles(RawDisplayHandle::AppKit(wgpu::rwh::AppKitDisplayHandle::new()), RawWindowHandle::AppKit(wgpu::rwh::AppKitWindowHandle::new(std::ptr::NonNull::new(layer)?))));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     use std::{num::NonZeroIsize, ptr::NonNull};
     #[repr(C, align(8))]
     struct Infos { bytes_value: [u8; 128] }
@@ -1657,5 +1698,6 @@ pub fn handles_sdl(lib: &libloading::Library, window: *mut std::ffi::c_void) -> 
         6 => Some(Handles(RawDisplayHandle::Wayland(wgpu::rwh::WaylandDisplayHandle::new(pointer(0)?)), RawWindowHandle::Wayland(wgpu::rwh::WaylandWindowHandle::new(pointer(1)?)))),
         9 => Some(Handles(RawDisplayHandle::Android(wgpu::rwh::AndroidDisplayHandle::new()), RawWindowHandle::AndroidNdk(wgpu::rwh::AndroidNdkWindowHandle::new(pointer(0)?)))),
         other_value => { eprintln!("ENGINE SDL video system {other_value} has no direct display: offscreen rendering"); None }
+    }
     }
 }

@@ -192,6 +192,12 @@ jobs:
           cat > notes.md <<'N'
           One program that builds OpenFayth on your computer from your own Final Fantasy X disc image (European version, `.iso`). Nothing else to install, and no internet connection needed. No game data is included.
 
+          **New in 1.3.5**
+
+          - **Import a save** (menu, *Interface*): PCSX2, ARMSX2 and NetherSX2 memory cards, single saves, Steam, Switch, PS3 and PS Vita saves (decrypted), and the progress inside a PCSX2 save state.
+          - **Much less memory** in long scenes and battles: during the first boss, about 450 MB instead of 800 MB. This matters most on handhelds with 1 GB.
+          - **Smoother motion**: one short hiccup, such as the first picture of a spell, no longer lowers the frame rate.
+
           **New in 1.3.4**
 
           - **Smoother motion** no longer drops back to 25 pictures per second when a battle begins, nor during some cutscene effects (first seen on the way to Sinspawn Ammes).

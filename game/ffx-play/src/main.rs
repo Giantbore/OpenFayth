@@ -12,6 +12,7 @@
 mod captures;
 mod direct_start;
 mod disc_choice;
+mod import_saves;
 mod game_code;
 mod earlier;
 mod save_states;
@@ -48,6 +49,8 @@ const SDL_WINDOW_OPENGL: u32 = 0x2;
 const SDL_WINDOW_VULKAN: u32 = 0x1000_0000;
 /// Android: the game is on screen again, with a new drawing surface.
 const SDL_APP_DIDENTERFOREGROUND: u32 = 0x106;
+const SDL_WINDOW_METAL: u32 = 0x2000_0000;
+const SDL_WINDOW_ALLOW_HIGHDPI: u32 = 0x2000;
 const SDL_WINDOW_RESIZABLE: u32 = 0x20;
 /// `FFX_PLAY_FULLSCREEN=1` or F11: full screen without changing the definition (0x1 | 0x1000). The old value 0x1000_1000
 /// actually requested a Vulkan window, which SDL refuses with OpenGL.
@@ -259,7 +262,7 @@ impl Sdl {
             let title = CString::new("Final Fantasy X").unwrap();
             if engine::gles() { engine::prepare_gles(&lib); }
             let full_value = if std::env::var("FFX_PLAY_FULLSCREEN").map_or(settings::choice().full_screen, |v| v == "1") { SDL_WINDOW_FULLSCREEN_DESKTOP } else { 0 };
-            let gl = if engine::gles() { SDL_WINDOW_OPENGL } else if cfg!(target_os = "android") { SDL_WINDOW_VULKAN } else { 0 };
+            let gl = if engine::gles() { SDL_WINDOW_OPENGL } else if cfg!(target_os = "android") { SDL_WINDOW_VULKAN } else if cfg!(target_os = "macos") { SDL_WINDOW_METAL | SDL_WINDOW_ALLOW_HIGHDPI } else { 0 };
             // The native engine draws in the window itself; SDL only keeps the events.
             let win = create_window(title.as_ptr(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | full_value | gl);
             if win.is_null() {
@@ -314,7 +317,8 @@ impl Sdl {
                 f_quit: sym(&lib, b"SDL_Quit\0")?,
                 f_hide: sym(&lib, b"SDL_HideWindow\0")?,
                 f_destroy_window: sym(&lib, b"SDL_DestroyWindow\0")?,
-                f_size: sym(&lib, b"SDL_GetWindowSize\0")?,
+                // On a Mac a window has more pixels than its size says.
+                f_size: sym(&lib, if cfg!(target_os = "macos") { b"SDL_GetWindowSizeInPixels\0" } else { b"SDL_GetWindowSize\0" })?,
                 f_flags: sym(&lib, b"SDL_GetWindowFlags\0")?,
                 f_title: sym(&lib, b"SDL_SetWindowTitle\0")?,
                 f_full_screen: sym(&lib, b"SDL_SetWindowFullscreen\0")?,
@@ -712,13 +716,13 @@ fn fatal(msg: String) -> ! {
     unsafe { dry_output(2) }
 }
 
-/// Message window under Windows, where the console may be hidden or redirected. Elsewhere, the log is enough.
+/// Message window under Windows and macOS, where the console may be hidden or redirected. Elsewhere, the log is enough.
 fn box_error(msg: &str) {
-    if !cfg!(windows) { return; }
+    if !cfg!(any(windows, target_os = "macos")) { return; }
     let (Ok(title), Ok(text_value)) = (CString::new("Final Fantasy X"), CString::new(msg)) else { return };
     // SAFETY: public SDL2 signature (0x10 = error); usable even without `SDL_Init`. Library never unloaded.
     unsafe {
-        let Ok(lib) = Library::new("SDL2.dll").map(ManuallyDrop::new) else { return };
+        let Ok(lib) = Library::new(if cfg!(windows) { "SDL2.dll" } else { "./libSDL2.dylib" }).map(ManuallyDrop::new) else { return };
         if let Ok(f) = lib.get::<unsafe extern "C" fn(u32, *const c_char, *const c_char, *mut c_void) -> c_int>(b"SDL_ShowSimpleMessageBox\0") {
             f(0x10, title.as_ptr(), text_value.as_ptr(), std::ptr::null_mut());
         }
@@ -1110,6 +1114,17 @@ fn main() {
         };
         std::process::exit(code);
     }
+    if command.iter().any(|a| a == "--display-test") {
+        let done = Sdl::load().and_then(|s| {
+            unsafe { (s.f_pump)() };
+            engine::display_test(engine::display_value(&s.lib, s.win), s.window_size())
+        }).and_then(|shown| game_code::load().map(|()| shown));
+        match done {
+            Ok(shown) => println!("display: {shown}; game code library loaded"),
+            Err(e) => { eprintln!("display test: {e}"); std::process::exit(2) }
+        }
+        return;
+    }
     // Home page / launcher: MUST come before the settings loop below and
     // Ctx::new(), which initialise the LazyLock/OnceLock of the runtime. The chosen options
     // are set here; --aide, --sans-lanceur and the test modes
@@ -1176,6 +1191,7 @@ fn main() {
         }
     }
 
+    import_saves::at_start();
     live_language::want(settings::choice().language);
     // Android asks from its own home screen; trials without a window never go on the internet.
     if settings::choice().updates && (std::env::var_os("FFX_TEST_UPDATE").is_some() || !cfg!(target_os = "android") && std::env::var_os("FFX_PLAY_MAX_VBL").is_none()) { update::ask(self_update::look); }
