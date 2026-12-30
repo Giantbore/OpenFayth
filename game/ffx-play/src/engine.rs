@@ -1209,6 +1209,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
             }
         }
         if !d.state_value.scene_3d || d.state_value.waves.is_none() { waves.forget(); }
+        if !d.between && (blur_spells || previous_mist) && filters.previous().is_none() { eprintln!("ENGINE effect using the previous picture (vbl {})", d.vbl); }
         // The blurs mix the previous picture: only kept while one of them is active.
         // Only the game's own pictures are kept: an in-between one mixes with the game picture before it.
         if d.between {} else if blur || blur_spells || previous_mist { filters.remember(&engine_value, final_value); } else { filters.previous_forget(); }
@@ -1405,8 +1406,8 @@ impl<'a> NextValue<'a> {
             let (va, vb) = (self.steps_value[0].image.vbl, self.steps_value[1].image.vbl);
             let t = ((time_value - va as f64) / (vb - va) as f64).clamp(0.0, 1.0) as f32;
             let shown_value = self.steps_value[0].shown_value;
-            // The blur mixes in the game's previous picture: each of them must be drawn, in order.
-            if !shown_value && self.steps_value[0].image.state_value.post.blur.is_some() { return Some(self.compose(0.0)); }
+            // Blurs and photos: each of the game's pictures must be drawn, in order.
+            if !shown_value && feeds_next(&self.steps_value[0].image.state_value) { return Some(self.compose(0.0)); }
             if self.steps_value[1].join_value.is_none() || wanted_value == 0 {
                 if !shown_value { return Some(self.compose(0.0)); }
                 continue;
@@ -1546,13 +1547,18 @@ impl<'a> NextValue<'a> {
     }
 }
 
+/// Effect that reuses the game's previous picture, or takes a photo of this one: the picture must be drawn as the game made it.
+fn feeds_next(e: &ImageState) -> bool {
+    e.post.blur.is_some() || e.photo_effects.is_some() || e.mists.iter().chain(&e.sorts).any(|s| s.tex0 == effects::TEX0_PREVIOUS)
+}
+
 /// Why a picture cannot be mixed with another one, if so.
 fn alone(i: &Image) -> Option<&'static str> {
     let e = &i.state_value;
     let reasons = [(i.menu.is_some(), "menu"), (!e.scene_3d && e.sphere_grid_value.is_none(), "no 3D scene"), (e.freeze.is_some(), "frozen picture"), (e.video.is_some(), "video"), (e.film.is_some(), "film"),
-        (e.photo || e.photo_effects.is_some(), "snapshot"), (e.post.chain_on.is_some(), "cross-fade"),
+        (e.photo, "snapshot"), (e.post.chain_on.is_some(), "cross-fade"),
         // Ripple: a picture memory only with its trail.
-        (e.waves.is_some_and(|o| o.trail.is_some_and(|k| k < 1.0)), "ripple trail"), (e.mists.iter().chain(&e.sorts).any(|s| s.tex0 == effects::TEX0_PREVIOUS), "effect using the previous picture")];
+        (e.waves.is_some_and(|o| o.trail.is_some_and(|k| k < 1.0)), "ripple trail")];
     reasons.iter().find(|r| r.0).map(|r| r.1)
 }
 

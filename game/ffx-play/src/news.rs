@@ -24,7 +24,9 @@ fn versions(keyboard: bool) -> Vec<(&'static str, Vec<String>)> {
             "Halte {s} gedrückt, um dieses Menü zu öffnen, sogar im Kampf. START und dann SELECT entfällt.", "Tieni premuto {s} per aprire questo menu, anche in battaglia. START e poi SELECT non serve più.",
             "Mantén {s} para abrir este menú, incluso en combate. START y luego SELECT ya no se usa."]).replace("{s}", select));
     }
-    vec![("1.3.3", v)]
+    let smooth = pick(["Fluidité : elle ne se coupe plus au début des combats.", "Smoother motion no longer stops when a battle begins.", "Die flüssigere Bewegung setzt zu Beginn eines Kampfes nicht mehr aus.",
+        "La fluidità non si interrompe più all'inizio delle battaglie.", "La fluidez ya no se corta al empezar un combate."]).to_string();
+    vec![("1.3.4", vec![smooth]), ("1.3.3", v)]
 }
 
 /// Whether a player who last saw the news of `seen` has something to read.
