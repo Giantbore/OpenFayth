@@ -1,0 +1,9 @@
+[package]
+name = "ffx-logic"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "The game's logic in plain Rust: ordinary functions that call each other"
+[dependencies]
+ps2-rt = { path = "../crates/ps2-rt" }
+[workspace]

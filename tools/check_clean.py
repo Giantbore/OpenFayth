@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_TEXT = 400_000          # bytes; ps2-rt/src/lib.rs is the largest source file
-LARGE_TEXT = {"data/functions_SCES_504.91.csv": 600_000}
+LARGE_TEXT = {"data/functions_SCES_504.91.csv": 600_000, "logic/src/addr.rs": 900_000}
 
 # The only binary files allowed, all of them fonts with their licence next to them.
 FONTS = {
