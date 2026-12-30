@@ -193,7 +193,7 @@ pub fn code_to_letter_ascii(c: &mut Ctx) {
         0x0010_157c => 'f' as u32,
         _ => {
             c.set32(V0, TABLE_JUMPS);
-            c.jump = Some(target_value);
+            c.jump = ps2_rt::OptAddr::Some(target_value);
             return;
         }
     };
@@ -2365,7 +2365,7 @@ pub fn decode_file_lu(c: &mut Ctx) {
         copy_memory(c);
         c.set32(A0, zone);
         c.set32(A1, c.lw(BUFFER));
-        c.jump = Some(0x0025_4980); // sa_decode
+        c.jump = ps2_rt::OptAddr::Some(0x0025_4980); // sa_decode
         return;
     }
     let rest = size_value.wrapping_sub(TIP);

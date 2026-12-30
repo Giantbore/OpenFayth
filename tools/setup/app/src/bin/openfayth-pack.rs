@@ -1,8 +1,8 @@
 //! Puts everything a build needs after a copy of the setup program. Run by the release workflow, not by players;
-//! the downloads happen here. Needs `git`, `cargo` (for `cargo vendor`) and `curl`.
+//! the downloads happen here. Needs `git`, `cargo` (for `cargo vendor`, which finds the licences) and `curl`.
 //!
 //! openfayth-pack --repo <folder> --setup <openfayth-setup> --host <linux-x86_64|windows-x86_64> --out <file>
-//!                [--work <folder>] [--level 0-9]
+//!                --engines <folder with <target>/<program>> --shell <apk> [--work <folder>] [--level 0-9]
 
 use std::error::Error;
 use std::fs::{self, File};
@@ -10,6 +10,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use openfayth_setup::make::Target;
 use openfayth_setup::payload;
 use sha2::{Digest, Sha256};
 
@@ -151,7 +152,7 @@ fn copy_sources(repo: &Path, out: &Path) -> Result<()> {
     let list = Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["ls-files", "-z", "--", "Cargo.toml", "crates", "game", "data", "tools/templates", "scripts", "LICENSE", "LICENSES", "CREDITS.md"])
+        .args(["ls-files", "-z", "--", "Cargo.toml", "crates", "data", "tools/templates", "LICENSE", "LICENSES", "CREDITS.md"])
         .output()?;
     if !list.status.success() {
         return Err("git ls-files failed".into());
@@ -172,16 +173,12 @@ fn copy_sources(repo: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `cargo vendor` of the libraries of the game. Its workspace lists generated crates: empty ones stand for them.
-fn vendor(source: &Path, content: &Path) -> Result<()> {
-    let generated = source.join("game").join("generated");
-    openfayth_generator::stub(source, &generated)?;
+/// `cargo vendor` of the libraries of the engine, for their licences.
+fn vendor(repo: &Path, folder: &Path) -> Result<()> {
     run(Command::new("cargo")
         .args(["vendor", "--locked", "--versioned-dirs", "--manifest-path"])
-        .arg(source.join("game").join("Cargo.toml"))
-        .arg(content.join("vendor")))?;
-    fs::remove_dir_all(generated)?;
-    Ok(())
+        .arg(repo.join("game").join("Cargo.toml"))
+        .arg(folder))
 }
 
 struct Options {
@@ -193,10 +190,12 @@ struct Options {
     level: u32,
     /// Application shell for Android (`android/build_apk.sh --shell`).
     shell: PathBuf,
+    /// The engines compiled beforehand (`openfayth-setup --engine`): `<target>/<program>`.
+    engines: PathBuf,
 }
 
 fn options() -> Option<Options> {
-    let (mut repo, mut setup, mut host, mut out, mut work, mut shell, mut level) = (None, None, None, None, None, None, 6);
+    let (mut repo, mut setup, mut host, mut out, mut work, mut shell, mut engines, mut level) = (None, None, None, None, None, None, None, 6);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let value = args.next()?;
@@ -206,6 +205,7 @@ fn options() -> Option<Options> {
             "--host" => host = Some(value),
             "--out" => out = Some(PathBuf::from(value)),
             "--shell" => shell = Some(PathBuf::from(value)),
+            "--engines" => engines = Some(PathBuf::from(value)),
             "--work" => work = Some(PathBuf::from(value)),
             "--level" => level = value.parse().ok().filter(|&l| l <= 9)?,
             _ => return None,
@@ -213,7 +213,7 @@ fn options() -> Option<Options> {
     }
     let out = out?;
     let work = work.unwrap_or_else(|| out.with_extension("pack"));
-    Some(Options { repo: repo?, setup: setup?, host: host?, out, work, level, shell: shell? })
+    Some(Options { repo: repo?, setup: setup?, host: host?, out, work, level, shell: shell?, engines: engines? })
 }
 
 fn pack(o: &Options) -> Result<()> {
@@ -227,7 +227,18 @@ fn pack(o: &Options) -> Result<()> {
 
     let source = content.join("src");
     copy_sources(&o.repo, &source)?;
-    vendor(&source, &content)?;
+    let quick = content.join(payload::QUICK);
+    for target in [Target::Windows, Target::Linux, Target::Handheld, Target::Android] {
+        let folder = quick.join("engines").join(target.name());
+        fs::create_dir_all(&folder)?;
+        let engine = o.engines.join(target.name()).join(target.program());
+        fs::copy(&engine, folder.join(target.program())).map_err(|e| format!("{}: {e}", engine.display()))?;
+    }
+    let libraries = o.work.join("vendor");
+    if libraries.exists() {
+        fs::remove_dir_all(&libraries)?;
+    }
+    vendor(&o.repo, &libraries)?;
 
     // Rust: the compiler and Cargo of this computer, the standard library of the four systems.
     let manifest = downloads.join(format!("channel-rust-{RUST}.toml"));
@@ -258,11 +269,11 @@ fn pack(o: &Options) -> Result<()> {
     fs::remove_file(archive)?;
 
     // Both SDL2 libraries: a computer of one system can build the game of the other.
-    let licences = content.join("licences");
+    let licences = quick.join("licences");
     let archive = download(&downloads, SDL_WINDOWS.0, SDL_WINDOWS.1)?;
-    let n = unzip(&archive, &content, |p| (p == Path::new("SDL2.dll")).then(|| PathBuf::from("sdl2/windows/SDL2.dll")))?;
+    let n = unzip(&archive, &quick, |p| (p == Path::new("SDL2.dll")).then(|| PathBuf::from("sdl2/windows/SDL2.dll")))?;
     let archive = download(&downloads, SDL_LINUX.0, SDL_LINUX.1)?;
-    let m = unzip(&archive, &content, |p| {
+    let m = unzip(&archive, &quick, |p| {
         (p == Path::new("sdl2dll/dll/libSDL2-2.0.so")).then(|| PathBuf::from("sdl2/linux/libSDL2-2.0.so.0"))
     })?;
     if (n, m) != (1, 1) {
@@ -272,8 +283,15 @@ fn pack(o: &Options) -> Result<()> {
     fs::create_dir_all(&licences)?;
     fs::copy(licence, licences.join("SDL2-zlib.txt"))?;
     fs::copy(zig.join("LICENSE"), licences.join("Zig-MIT.txt"))?;
-    // The licences of the Rust libraries of the game stay with their sources in `vendor/`, and go with the game too.
-    for entry in fs::read_dir(content.join("vendor"))? {
+    for name in ["LICENSE", "CREDITS.md"] {
+        fs::copy(source.join(name), licences.join(name))?;
+    }
+    for entry in fs::read_dir(source.join("LICENSES"))? {
+        let entry = entry?;
+        fs::copy(entry.path(), licences.join(entry.file_name()))?;
+    }
+    // The licences of the Rust libraries of the engine go with the game.
+    for entry in fs::read_dir(&libraries)? {
         let entry = entry?;
         for file in fs::read_dir(entry.path())? {
             let file = file?;
@@ -286,8 +304,10 @@ fn pack(o: &Options) -> Result<()> {
         }
     }
 
-    fs::create_dir_all(content.join("android"))?;
-    fs::copy(&o.shell, content.join("android/shell.apk"))?;
+    fs::remove_dir_all(libraries)?;
+
+    fs::create_dir_all(quick.join("android"))?;
+    fs::copy(&o.shell, quick.join("android/shell.apk"))?;
 
     println!("==> compressing");
     let length = payload::append(&o.setup, &content, &o.out, o.level)?;
@@ -298,7 +318,7 @@ fn pack(o: &Options) -> Result<()> {
 
 fn main() -> ExitCode {
     let Some(options) = options() else {
-        eprintln!("usage: openfayth-pack --repo <folder> --setup <program> --host <linux-x86_64|windows-x86_64> --shell <apk> --out <file> [--work <folder>] [--level 0-9]");
+        eprintln!("usage: openfayth-pack --repo <folder> --setup <program> --host <linux-x86_64|windows-x86_64> --shell <apk> --engines <folder> --out <file> [--work <folder>] [--level 0-9]");
         return ExitCode::from(1);
     };
     match pack(&options) {

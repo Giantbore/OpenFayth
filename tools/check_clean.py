@@ -23,8 +23,8 @@ FONTS = {
 }
 
 FORBIDDEN_NAMES = [
-    (r"(^|/)(fns_\d+|ffx-dispatch|modules_aot|aot_\d+|iop_aot\w*|generated|extraits)(/|$)", "generated game code"),
-    (r"(^|/)(ovl_title|interpreted_ops|aot\d+|f\d\d)\.rs$", "generated game code"),
+    (r"(^|/)(fns_\d+|game-code|ffx-dispatch|modules_aot|aot_\d+|iop_aot\w*|generated|extraits)(/|$)", "generated game code"),
+    (r"(^|/)(ovl_title|aot\d+|f\d\d)\.rs$", "generated game code"),
     (r"(^|/)(voix-japonais|japanese-voices|language-\w+)\.bin$|(^|/)textures/", "player data"),
     (r"(^|/)(ds|ref|_PRECIEUX|_SUPPRIMABLE|runs|game_files|target|build)(/|$)", "working or build folder"),
     (r"(^|/)(SCES|SLUS|SLES|SLPS|SLPM|SCUS)_\d", "game executable"),
@@ -56,7 +56,7 @@ def eu_table_ok(data):
     return p == len(data)
 
 
-ALLOWED_NAMES = re.compile(r"^tools/templates/(ffx-dispatch|modules_aot)/")
+ALLOWED_NAMES = re.compile(r"^tools/templates/(game-code|modules_aot)/")
 
 CONTENT = [
     (r"/home/[A-Za-z0-9_.-]+|/Users/[A-Za-z0-9_.-]+|[A-Za-z]:\\+Users\\+[A-Za-z0-9_.-]+", "personal path"),

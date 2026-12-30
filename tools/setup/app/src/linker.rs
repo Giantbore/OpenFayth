@@ -46,10 +46,13 @@ fn link(default_target: &str, args: Vec<OsString>) -> Result<u8, String> {
             .find_map(|a| a.strip_prefix(TARGET_MARKER).or_else(|| a.strip_prefix("-Wl,").and_then(|a| a.strip_prefix(TARGET_MARKER))))
             .unwrap_or(default_target)
             .to_string();
+        // The library's own name: the one of the file written.
+        let name = all.iter().position(|a| a == "-o").and_then(|i| all.get(i + 1)).and_then(|f| Path::new(f).file_name()?.to_str());
+        let name = name.unwrap_or("libmain.so").to_string();
         let mut args = filter(&target, all);
         if target.contains("android") {
             command.args(["cc", "-target", ANDROID_ZIG]);
-            args.extend(android_libraries(&zig)?);
+            args.extend(android_libraries(&zig, &name)?);
         } else {
             command.args(["cc", "-target", &target]);
         }
@@ -87,7 +90,7 @@ const ANDROID_START: &str = "extern int *__errno(void);\n\
     __attribute__((visibility(\"hidden\"))) void *__dso_handle = &__dso_handle;\n";
 
 /// Stand-ins for the system libraries of the phone: the right names and nothing inside, enough to link.
-fn android_libraries(zig: &OsString) -> Result<Vec<String>, String> {
+fn android_libraries(zig: &OsString, soname: &str) -> Result<Vec<String>, String> {
     let folder = std::env::temp_dir().join("openfayth-android");
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let write = |name: &str, text: String| {
@@ -118,7 +121,8 @@ fn android_libraries(zig: &OsString) -> Result<Vec<String>, String> {
         }
         args.push(file);
     }
-    args.extend(["-nostdlib", "-Wl,-z,max-page-size=16384", "-Wl,-soname,libmain.so"].map(String::from));
+    args.extend(["-nostdlib", "-Wl,-z,max-page-size=16384"].map(String::from));
+    args.push(format!("-Wl,-soname,{soname}"));
     Ok(args)
 }
 

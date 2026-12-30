@@ -97,7 +97,7 @@ fn decompress<const V: u8>(c: &mut Ctx) {
         ($pc:expr, $n:expr) => {
             if !c.tick_front($pc + d, $n) {
                 s.empty_value(c);
-                c.jump = Some(s.r[RA]);
+                c.jump = ps2_rt::OptAddr::Some(s.r[RA]);
                 return;
             }
         };
@@ -228,7 +228,7 @@ fn decompress<const V: u8>(c: &mut Ctx) {
                 tick!(0x0025_5e98u32, count_value + 1);
                 s.w(RA, s.r[T4]);
                 s.empty_value(c);
-                c.jump = Some(s.r[RA]);
+                c.jump = ps2_rt::OptAddr::Some(s.r[RA]);
                 return;
             }
             loop {

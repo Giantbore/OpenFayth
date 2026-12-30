@@ -163,7 +163,7 @@ impl IopLle {
 
 /// Host adapter: EE RAM + disc image.
 struct EeHost<'a> {
-    ram: &'a mut Vec<u8>,
+    ram: &'a mut [u8],
     file: Option<Rc<RefCell<DiscValue>>>,
     iso: &'a mut Option<Iso>,
 }
@@ -433,7 +433,7 @@ impl Ctx {
     }
 
     fn lle_read_file(&mut self, lle: &mut IopLle, path_value: &str) -> Option<Vec<u8>> {
-        EeHost { ram: &mut self.ram, file: self.iso.clone(), iso: &mut lle.iso }.cd_read_file(path_value)
+        EeHost { ram: &mut self.abi.ram, file: self.iso.clone(), iso: &mut lle.iso }.cd_read_file(path_value)
     }
 
     fn lle_write(&mut self, writes: Vec<(usize, Vec<u8>)>) {
@@ -504,7 +504,7 @@ impl Ctx {
         ];
         let emu = &mut lle.emu;
         let iso = &mut lle.iso;
-        let mut host = EeHost { ram: &mut self.ram, file: self.iso.clone(), iso };
+        let mut host = EeHost { ram: &mut self.abi.ram, file: self.iso.clone(), iso };
         for path in paths {
             let r = emu.load_module(&mut host, path, &[]);
             if r.module_id > 0 {
@@ -564,7 +564,7 @@ impl Ctx {
             let native = lle.native.is_some() && super::native_sound::is_sound_server(sid);
             if !native && lle.sound_loaded && sid != 0 && sid < 0x8000_0000 && !lle.emu.has_rpc_server(sid) && !lle.bind_given_up.contains(&sid) {
                 let IopLle { emu, iso, .. } = &mut *lle;
-                let mut host = EeHost { ram: &mut self.ram, file: self.iso.clone(), iso };
+                let mut host = EeHost { ram: &mut self.abi.ram, file: self.iso.clone(), iso };
                 let quantum = super::K_IOP_CLOCK_HZ / 1000;
                 let mut waited = 0u64;
                 while !emu.has_rpc_server(sid) && waited < super::K_IOP_CLOCK_HZ {
@@ -667,7 +667,7 @@ impl Ctx {
             }
             if up.contains("IOPSOUND") && !lle.sound_loaded {
                 let IopLle { emu, iso, .. } = &mut *lle;
-                let mut host = EeHost { ram: &mut self.ram, file: self.iso.clone(), iso };
+                let mut host = EeHost { ram: &mut self.abi.ram, file: self.iso.clone(), iso };
                 let r = emu.load_module(&mut host, &path, &args_raw[..arg_len]);
                 eprintln!(
                     "IOP-LLE: IOPSOUND charge id={} start={} serveurs RPC={}",
@@ -700,7 +700,7 @@ impl Ctx {
             let gap = rpc_gap_cycles();
             if gap != 0 {
                 let IopLle { emu, iso, .. } = &mut *lle;
-                let mut host = EeHost { ram: &mut self.ram, file: self.iso.clone(), iso };
+                let mut host = EeHost { ram: &mut self.abi.ram, file: self.iso.clone(), iso };
                 emu.run_cycles(&mut host, gap);
             }
             if sid == DEFERRED_SID && fno == 0 && lle.deferred.is_none() {
@@ -714,7 +714,7 @@ impl Ctx {
                 return LleOutcome::Deferred;
             }
             let IopLle { emu, iso, .. } = &mut *lle;
-            let mut host = EeHost { ram: &mut self.ram, file: self.iso.clone(), iso };
+            let mut host = EeHost { ram: &mut self.abi.ram, file: self.iso.clone(), iso };
             let r = emu.handle_rpc(&mut host, &req);
             if trace() {
                 eprintln!("IOP-LLE rpc sid=0x{sid:x} fno=0x{fno:x} ssize={ssize} rsize={rsize} handled={}", r.handled);
@@ -788,7 +788,7 @@ impl Ctx {
         req.send = GuestBuffer { address: 0, size: 0 };
         // The size sent stays visible to the handler (a2) as at the call.
         let ssize = d.send_bytes.len() as u32;
-        let mut host = EeHost { ram: &mut self.ram, file: self.iso.clone(), iso };
+        let mut host = EeHost { ram: &mut self.abi.ram, file: self.iso.clone(), iso };
         let r = emu.handle_rpc_sized(&mut host, &req, ssize);
         if trace() {
             let ra = req.receive.address;
@@ -859,7 +859,7 @@ impl Ctx {
         }
         {
             let IopLle { emu, iso, vbl, stat_sif_dma_bytes, deadline, .. } = &mut *lle;
-            let mut host = EeHost { ram: &mut self.ram, file: self.iso.clone(), iso };
+            let mut host = EeHost { ram: &mut self.abi.ram, file: self.iso.clone(), iso };
             let cycles = cycles_du_vblank(deadline, emu.cycles(), cycles_per_vbl());
             emu.run_cycles(&mut host, cycles);
             *vbl += 1;

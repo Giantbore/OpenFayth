@@ -5,4 +5,4 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-ps2-rt = { path = "../ps2-rt" }
+game-abi = { path = "../game-abi" }

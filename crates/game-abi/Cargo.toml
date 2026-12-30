@@ -1,0 +1,11 @@
+# Frozen binary interface between the engine and the game code compiled on the player's computer.
+# No dependency. Any change of layout or of `Ops` requires a new `ABI_VERSION`.
+[package]
+name = "game-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Diagnostic probes (engine tests only; the table of `Ops` is the same with or without).
+probes = []

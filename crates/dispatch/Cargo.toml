@@ -1,0 +1,13 @@
+# Root execution loop of the game and interpreter of the modules. The translated functions come at run time from the
+# game code library (`dispatch::install`).
+[package]
+name = "ffx-dispatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ps2-rt = { path = "../ps2-rt" }
+game-abi = { path = "../game-abi" }
+r5900 = { path = "../r5900" }
+ffx-rewritten = { path = "../ffx-rewritten" }

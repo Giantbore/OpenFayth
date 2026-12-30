@@ -379,8 +379,8 @@ fn conversion(input: &Path, output: &Path, options: &Options) -> Result<Report, 
     // PC: a safe resume point, never in the middle of the kernel
     let pc_resumed = options.pc.unwrap_or_else(|| safe_resume_pc(&ee, cpu.pc));
     c.pc = pc_resumed;
-    c.entry_pc = Some(pc_resumed);
-    c.jump = None;
+    c.entry_pc = ps2_rt::OptAddr::Some(pc_resumed);
+    c.jump = ps2_rt::OptAddr::None;
 
     // EE hardware registers (0x10000000, 64 KiB), on the empty table of the new Ctx
     let mut io = c.io.clone();
@@ -577,10 +577,10 @@ fn reconstruct_sync_from_game(c: &mut Ctx, ee: &[u8], resume_pc: u32) {
         }
         if tcb.pc >= 0x002f_8420 && tcb.pc <= 0x002f_8430 {
             c.pc = 0x002f_8420;
-            c.entry_pc = Some(0x002f_8420);
+            c.entry_pc = ps2_rt::OptAddr::Some(0x002f_8420);
         } else if tcb.pc != 0 && (tcb.pc & 3) == 0 {
             c.pc = tcb.pc;
-            c.entry_pc = Some(tcb.pc);
+            c.entry_pc = ps2_rt::OptAddr::Some(tcb.pc);
         }
     } else {
         if resume_pc == SAFE_RESUME_PC && sane(global_sema) {

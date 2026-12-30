@@ -1,5 +1,5 @@
-//! The Android application: the shell made by `android/build_apk.sh --shell` (interface, SDL2, no game code), the game library
-//! built on this computer, and a signature (APK Signature Scheme v2, ECDSA P-256 with SHA-256).
+//! The Android application: the shell made by `android/build_apk.sh --shell` (interface, SDL2), the engine and the game code
+//! library built on this computer, and a signature (APK Signature Scheme v2, ECDSA P-256 with SHA-256).
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -10,7 +10,8 @@ use p256::pkcs8::EncodePublicKey as _;
 use sha2::{Digest as _, Sha256};
 use zip::write::SimpleFileOptions;
 
-const LIBRARY: &str = "lib/arm64-v8a/libmain.so";
+const ENGINE: &str = "lib/arm64-v8a/libmain.so";
+const LIBRARY: &str = "lib/arm64-v8a/libgame_code.so";
 /// Present if the player agreed to keep logs: the first value of the choice in the application's settings.
 const KEEP_LOGS: &str = "assets/keep-logs";
 const ECDSA_SHA256: u32 = 0x0201;
@@ -22,9 +23,9 @@ fn other(e: impl std::fmt::Display) -> io::Error {
 }
 
 /// `key`: file of the signing key, made at the first use. The same key is needed to update an installed application.
-pub fn build(shell: &Path, library: &Path, keep_logs: bool, key: &Path, out: &Path) -> io::Result<()> {
+pub fn build(shell: &Path, engine: &Path, library: &Path, keep_logs: bool, key: &Path, out: &Path) -> io::Result<()> {
     let part = out.with_extension("part");
-    let result = add_library(shell, library, keep_logs, &part).and_then(|()| sign(&part, &signing_key(key)?));
+    let result = add_libraries(shell, engine, library, keep_logs, &part).and_then(|()| sign(&part, &signing_key(key)?));
     if let Err(e) = result {
         let _ = fs::remove_file(&part);
         return Err(e);
@@ -32,7 +33,19 @@ pub fn build(shell: &Path, library: &Path, keep_logs: bool, key: &Path, out: &Pa
     fs::rename(part, out)
 }
 
-fn add_library(shell: &Path, library: &Path, keep_logs: bool, out: &Path) -> io::Result<()> {
+/// Whether an application built earlier holds a game code library.
+pub fn has_library(apk: &Path) -> bool {
+    File::open(apk).ok().and_then(|f| zip::ZipArchive::new(f).ok()).is_some_and(|mut z| z.by_name(LIBRARY).is_ok())
+}
+
+/// Takes the game code library out of an application built earlier.
+pub fn take_library(apk: &Path, out: &Path) -> io::Result<()> {
+    let mut archive = zip::ZipArchive::new(File::open(apk)?).map_err(other)?;
+    let mut entry = archive.by_name(LIBRARY).map_err(other)?;
+    io::copy(&mut entry, &mut File::create(out)?).map(drop)
+}
+
+fn add_libraries(shell: &Path, engine: &Path, library: &Path, keep_logs: bool, out: &Path) -> io::Result<()> {
     let mut source = zip::ZipArchive::new(File::open(shell)?).map_err(other)?;
     let mut target = zip::ZipWriter::new(io::BufWriter::new(File::create(out)?));
     let stored = |name: &str| {
@@ -42,7 +55,7 @@ fn add_library(shell: &Path, library: &Path, keep_logs: bool, out: &Path) -> io:
     for i in 0..source.len() {
         let mut entry = source.by_index(i).map_err(other)?;
         let name = entry.name().to_string();
-        if name == LIBRARY {
+        if name == ENGINE || name == LIBRARY {
             return Err(other("the application shell already holds a game"));
         }
         if entry.compression() == zip::CompressionMethod::Stored {
@@ -52,8 +65,10 @@ fn add_library(shell: &Path, library: &Path, keep_logs: bool, out: &Path) -> io:
             target.raw_copy_file(entry).map_err(other)?;
         }
     }
-    target.start_file(LIBRARY, stored(LIBRARY)).map_err(other)?;
-    io::copy(&mut File::open(library)?, &mut target)?;
+    for (name, file) in [(ENGINE, engine), (LIBRARY, library)] {
+        target.start_file(name, stored(name)).map_err(other)?;
+        io::copy(&mut File::open(file)?, &mut target)?;
+    }
     if keep_logs {
         target.start_file(KEEP_LOGS, stored(KEEP_LOGS)).map_err(other)?;
     }

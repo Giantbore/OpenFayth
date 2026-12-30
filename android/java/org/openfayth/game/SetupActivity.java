@@ -204,8 +204,54 @@ public class SetupActivity extends Activity {
         button(page, "Settings", () -> openFiles());
         if (getSharedPreferences("settings", MODE_PRIVATE).getBoolean(CHECK_UPDATES, true)) {
             LinearLayout home = page;
-            Updates.ask(this, version -> button(home, "Update available: OpenFayth " + version, () -> Updates.open(this)));
+            Updates.ask(this, version -> {
+                Button[] update = new Button[1];
+                update[0] = button(home, "Update to OpenFayth " + version, () -> askUpdate(version, update[0]));
+            });
         }
+        text(page, "Version " + Engine.version(this), 12);
+        if (Engine.failed(this)) toast("The update did not work: the previous version was put back.");
+    }
+
+    private void askUpdate(String version, Button button) {
+        new android.app.AlertDialog.Builder(this)
+                .setMessage("Download and install OpenFayth " + version + "? Your saves and settings are kept.")
+                .setPositiveButton("Update", (dialog, which) -> update(version, button))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    private void update(String version, Button button) {
+        int game = gameProcess();
+        if (game != 0) {
+            toast("Quit the game first.");
+            return;
+        }
+        button.setEnabled(false);
+        button.setText("Downloading…");
+        new Thread(() -> {
+            String message;
+            boolean page = false;
+            try {
+                Engine.install(getApplicationContext(), version,
+                        n -> runOnUiThread(() -> button.setText("Downloading… " + n + " %")));
+                message = "OpenFayth " + version + " is installed.";
+            } catch (Engine.Incompatible e) {
+                message = "This version must be made again with OpenFayth Setup, on your computer.";
+                page = true;
+            } catch (Exception e) {
+                android.util.Log.e("OpenFayth", "update", e);
+                message = "The update failed. Nothing was changed.";
+            }
+            String text = message;
+            boolean open = page;
+            runOnUiThread(() -> {
+                toast(text);
+                if (isDestroyed()) return;
+                if (open) Updates.open(this);
+                show();
+            });
+        }).start();
     }
 
     private void openFiles() {

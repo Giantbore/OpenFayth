@@ -78,12 +78,12 @@ fn change(o: &mut [u8], words_value: &[u32], f: impl Fn(u32) -> u32) {
 /// Game Over is a translated effect (0x2C9) on these discs, besides the original (0x29F); both are freed by their module.
 pub static TABLE: &[Rewritten] = &[Rewritten { address_value: 0x001c_ead8, name_value: "MsEffectForceFree", f: free_effect }];
 fn free_effect(c: &mut Ctx) {
-    if !c.tick_front(0x001c_ead8, 1) { c.jump = Some(c.u32(31)); return; }
+    if !c.tick_front(0x001c_ead8, 1) { c.jump = ps2_rt::OptAddr::Some(c.u32(31)); return; }
     if c.u32(4) == 0x29f || c.u32(4) == 0x2c9 && (SHIFT.load(Relaxed) || EXTRA_EFFECT.load(Relaxed)) {
         c.set32(4, c.lw(0x0066_2620));
-        c.jump = Some(c.lw(0x01b0_0020));
+        c.jump = ps2_rt::OptAddr::Some(c.lw(0x01b0_0020));
     } else {
-        c.jump = Some(0x0029_7ea0);
+        c.jump = ps2_rt::OptAddr::Some(0x0029_7ea0);
     }
 }
 

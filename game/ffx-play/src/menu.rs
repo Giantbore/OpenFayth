@@ -1,7 +1,7 @@
 //! Player menu (START then SELECT, SELECT alone where pausing is impossible, or F2): tabs on the
 //! left, lines on the right. The game is stopped while it is open; the engine redraws the same
 //! scene behind it at each change.
-use crate::{save_states, launcher::font, settings::{self, choice, corners, rule, size_value, Mods, FRAME_RATES, RESOLUTIONS}, ui_text::{self, pick}};
+use crate::{save_states, self_update, launcher::font, settings::{self, choice, corners, rule, size_value, Mods, FRAME_RATES, RESOLUTIONS}, ui_text::{self, pick}};
 use ffx_assets::voices;
 use ffx_engine::{map::Image, sharp_font::{self, NAMES}};
 use ps2_rt::frontend::{BTN_BOTTOM, BTN_CROSS, BTN_RIGHT, BTN_LEFT, BTN_TOP, BTN_L1, BTN_R1, BTN_ROUND, BTN_SELECT, BTN_START};
@@ -25,6 +25,8 @@ enum Tab { Part, States, Graphics, Interface, Audio, Mods, Commands }
 #[derive(Clone, PartialEq, Debug)]
 enum Line {
     Resume, FastSave, ChargeFast, Quit,
+    /// Download of a newer version, then its installation.
+    Update,
     NewState,
     /// Number of a save present.
     State(usize),
@@ -36,7 +38,7 @@ enum Line {
     LanguageValue,
     /// Language of the game's texts (language packs).
     TextLanguage,
-    DetailedModels, Encounters, Sensor, Enemies, Damage, Defense, Ap, ApAll, Skip, Speed, Buttons,
+    DetailedModels, Encounters, Sensor, Enemies, EnemyHp, Damage, Defense, Ap, ApAll, Skip, Speed, Buttons,
     /// Recall of a command: nothing to change.
     Help(&'static str, &'static str),
 }
@@ -97,7 +99,7 @@ fn icon(b: &mut [u8], tab: Tab, x: usize, y: usize, c: [u8; 4]) {
 
 /// What the caller must do after a key press.
 #[derive(Clone, PartialEq, Debug)]
-pub enum NextValue { NothingValue, Redraw, FullScreen, /** Measure the speed of the graphics card. */ Measurement, Close, QuitValue, /** Number of the state to write. */ Record(usize), /** State to resume: the game restarts from it. */ Charge(PathBuf) }
+pub enum NextValue { NothingValue, Redraw, FullScreen, /** Measure the speed of the graphics card. */ Measurement, Close, QuitValue, /** Number of the state to write. */ Record(usize), /** State to resume: the game restarts from it. */ Charge(PathBuf), /** Install the downloaded update and leave. */ Install }
 
 pub struct Menu {
     window: bool, tab_value: usize,
@@ -135,8 +137,12 @@ impl Menu {
     fn lines_value(&self) -> Vec<Line> {
         use Line::*;
         match self.tabs()[self.tab_value].0 {
-            Tab::Part if self.title => vec![ChargeFast, Resume, Quit],
-            Tab::Part => vec![Resume, FastSave, ChargeFast, Quit],
+            Tab::Part => {
+                let mut l = if self.title { vec![ChargeFast, Resume] } else { vec![Resume, FastSave, ChargeFast] };
+                if self_update::offered().is_some() { l.push(Update); }
+                l.push(Quit);
+                l
+            }
             Tab::States if self.title && self.states.len() + self.pcsx2.len() > 0 => self.states.iter().map(|e| State(e.k)).chain(self.pcsx2.iter().cloned().map(Pcsx2)).collect(),
             Tab::States => std::iter::once(NewState).chain(self.states.iter().map(|e| State(e.k))).chain(self.pcsx2.iter().cloned().map(Pcsx2)).collect(),
             Tab::Graphics => {
@@ -153,7 +159,7 @@ impl Menu {
                 l
             }
             Tab::Audio => (0..4).map(Volume).chain([TextLanguage, LanguageValue]).collect(),
-            Tab::Mods => vec![DetailedModels, Encounters, Sensor, Enemies, Damage, Defense, Ap, ApAll, Skip, Speed, Buttons],
+            Tab::Mods => vec![DetailedModels, Encounters, Sensor, Enemies, EnemyHp, Damage, Defense, Ap, ApAll, Skip, Speed, Buttons],
             Tab::Commands => {
                 let open = pick(["Ouvrir ce menu", "Open this menu", "Dieses Menü öffnen", "Apri questo menu", "Abrir este menú"]);
                 let start_select = "\u{e00b} \u{e00c}";
@@ -270,6 +276,7 @@ impl Menu {
             Line::Defense => c.mods.defense = next_in(&Mods::MULTIPLIERS, c.mods.defense, &notch),
             Line::Ap => c.mods.ap = next_in(&Mods::MULTIPLIERS, c.mods.ap, &notch),
             Line::Enemies => c.mods.enemies = next_in(&Mods::ENEMIES, c.mods.enemies, &notch),
+            Line::EnemyHp => c.mods.enemy_hp = next_in(&Mods::ENEMY_HP, c.mods.enemy_hp, &notch),
             Line::Skip => c.mods.skip_value = !c.mods.skip_value,
             Line::Speed => c.mods.speed = Mods::SPEEDS[notch(Mods::SPEEDS.iter().position(|&n| n == c.mods.speed).unwrap_or(0), Mods::SPEEDS.len())],
             Line::FullScreen => return NextValue::FullScreen,
@@ -281,6 +288,11 @@ impl Menu {
             Line::Measurement => return NextValue::Measurement,
             Line::Resume => return NextValue::Close,
             Line::Quit => return self.confirmed(NextValue::QuitValue),
+            Line::Update => match self_update::state() {
+                self_update::State::Downloading(_) => return NextValue::NothingValue,
+                self_update::State::Ready => return self.confirmed(NextValue::Install),
+                _ => { if self.confirmed(NextValue::Close) == NextValue::Close { self_update::download(); } return NextValue::Redraw; }
+            },
             Line::FastSave | Line::NewState => return NextValue::Record(save_states::new_value()),
             Line::ChargeFast => return match self.states.first().map(|e| e.k) { Some(k) => self.load(save_states::file_value(k)), None => NextValue::NothingValue },
             Line::State(k) => {
@@ -338,6 +350,25 @@ impl Menu {
                 pick(["Garde l'instant présent dans une nouvelle sauvegarde.", "Keeps this very moment in a new save.", "Sichert genau diesen Moment in einem neuen Spielstand.", "Conserva questo istante in un nuovo salvataggio.", "Guarda este instante en una partida nueva."]), false),
             Line::ChargeFast => (if self.title { pick(["Continuer", "Continue", "Fortsetzen", "Continua", "Continuar"]) } else { pick(["Chargement rapide", "Quick load", "Schnellladen", "Caricamento rapido", "Carga rápida"]) }, last_value,
                 pick(["Reprend la sauvegarde la plus récente, en quelques secondes.", "Resumes the latest save, in a few seconds.", "Lädt in wenigen Sekunden den neuesten Spielstand.", "Riprende il salvataggio più recente in pochi secondi.", "Carga la partida más reciente en unos segundos."]), false),
+            Line::Update => {
+                use self_update::State;
+                let name = pick(["Mettre à jour : {v}", "Update to {v}", "Update auf {v}", "Aggiorna alla {v}", "Actualizar a {v}"]).replace("{v}", self_update::offered().unwrap_or_default());
+                let download = pick(["Télécharge la nouvelle version. Elle ne sera installée qu'avec votre accord.", "Downloads the new version. It is installed only when you say so.",
+                    "Lädt die neue Version. Installiert wird erst auf Ihr Ja.", "Scarica la nuova versione. Si installa solo se lo vuoi.", "Descarga la versión nueva. Solo se instala si tú quieres."]);
+                let (name, value, help) = match self_update::state() {
+                    State::Idle => (name, String::new(), download),
+                    State::Downloading(percent) => (name, format!("{percent} %"), pick(["Téléchargement : vous pouvez continuer à jouer.", "Downloading: you can go on playing.",
+                        "Download läuft: Sie können weiterspielen.", "Download in corso: puoi continuare a giocare.", "Descargando: puedes seguir jugando."])),
+                    State::Failed(failure) => (name, pick(["Échec", "Failed", "Fehler", "Errore", "Error"]).into(), failure.message()),
+                    State::Ready if self_update::BY_HAND => (pick(["Installer et quitter", "Install and quit", "Installieren und beenden", "Installa ed esci", "Instalar y salir"]).into(), String::new(),
+                        pick(["Relancez ensuite le jeu. La progression non sauvegardée sera perdue.", "Then start the game again. Unsaved progress is lost.",
+                            "Danach das Spiel neu starten. Ungespeichertes geht verloren.", "Poi riavvia il gioco. I progressi non salvati andranno persi.", "Vuelve a abrir el juego. Se pierde lo no guardado."])),
+                    State::Ready => (pick(["Redémarrer maintenant", "Restart now", "Jetzt neu starten", "Riavvia ora", "Reiniciar ahora"]).into(), String::new(),
+                        pick(["Installe et relance le jeu. La progression non sauvegardée sera perdue.", "Installs it and restarts. Unsaved progress is lost.",
+                            "Installiert und startet neu. Ungespeichertes geht verloren.", "Installa e riavvia. I progressi non salvati andranno persi.", "Instala y reinicia. Se pierde lo no guardado."])),
+                };
+                return (name, value, help, false);
+            }
             Line::Quit => (pick(["Quitter le jeu", "Quit the game", "Spiel beenden", "Esci dal gioco", "Salir del juego"]), String::new(),
                 pick(["Ce qui n'est pas sauvegardé sera perdu.", "Anything not saved will be lost.", "Nicht Gespeichertes geht verloren.", "Ciò che non è salvato andrà perso.", "Se perderá lo que no esté guardado."]), false),
             Line::State(k) => return (format!("{} : {}", if *k == 0 { pick(["Rapide", "Quick", "Schnell", "Rapido", "Rápida"]).into() } else { k.to_string() }, self.states.iter().find(|e| e.k == *k).map_or_else(String::new, |e| save_states::age(e.seconds))),
@@ -390,7 +421,7 @@ impl Menu {
                     pick(["Textes des menus et des combats. Non : lettres d'origine.", "Menu and battle texts. No: original letters.", "Menü- und Kampftexte. Nein: Originalschrift.", "Testi di menu e lotte. No: lettere originali.", "Textos de menús y combates. No: letras originales."]),
                     pick(["Mots dessinés (PAUSE, RATÉ...), chiffres des dégâts, symboles.", "Drawn words (PAUSE, MISS...), damage numbers, symbols.", "Gezeichnete Wörter, Schadenszahlen, Symbole.", "Parole disegnate, numeri dei danni, simboli.", "Palabras dibujadas, cifras de daño, símbolos."])][*i], true),
             Line::Updates => (pick(["Chercher les mises à jour", "Check for updates", "Nach Updates suchen", "Cerca aggiornamenti", "Buscar actualizaciones"]), yes(c.updates),
-                pick(["Au démarrage, sans rien envoyer ni installer.", "At startup; nothing is sent or installed.", "Beim Start; nichts wird gesendet oder installiert.", "All'avvio, senza inviare né installare nulla.", "Al iniciar, sin enviar ni instalar nada."]), true),
+                pick(["Au démarrage. Rien n'est installé sans votre accord.", "At startup. Nothing is installed without your yes.", "Beim Start. Ohne Ihr Ja wird nichts installiert.", "All'avvio. Nulla è installato senza il tuo sì.", "Al iniciar. Nada se instala sin tu permiso."]), true),
             Line::MenuHint => (pick(["Rappel du menu au démarrage", "Menu reminder at startup", "Menü-Hinweis beim Start", "Promemoria del menu all'avvio", "Aviso del menú al iniciar"]), yes(c.menu_hint),
                 pick(["Pendant le logo Square : la touche qui ouvre ce menu.", "During the Square logo: the button that opens this menu.", "Beim Square-Logo: die Taste, die dieses Menü öffnet.", "Durante il logo Square: il tasto che apre questo menu.", "Durante el logotipo de Square: el botón que abre este menú."]), true),
             Line::Fps => (pick(["Afficher les FPS", "Show FPS", "FPS anzeigen", "Mostra FPS", "Mostrar FPS"]), corners()[c.fps as usize].into(),
@@ -423,13 +454,15 @@ impl Menu {
                 pick(["Les héros gardent partout leur modèle des gros plans", "Heroes keep their close-up model everywhere", "Helden behalten überall ihr Nahaufnahme-Modell", "Gli eroi usano sempre il modello dei primi piani", "Los héroes usan siempre el modelo de primer plano"]), true),
             Line::Sensor => (pick(["Infos des ennemis", "Enemy info", "Gegnerinfos", "Info nemici", "Datos del enemigo"]), yes(c.mods.sensor),
                 pick(["Points de vie et faiblesses de l'ennemi visé, sans arme spéciale.", "Target's HP and weaknesses, without a special weapon.", "HP und Schwächen des Ziels, ohne Spezialwaffe.", "PV e debolezze del bersaglio, senza armi speciali.", "PV y debilidades del objetivo, sin arma especial."]), true),
-            Line::Enemies => (pick(["Difficulté des ennemis", "Enemy difficulty", "Gegnerstärke", "Difficoltà nemici", "Dificultad"]), match c.mods.enemies {
+            Line::Enemies => (pick(["Force des ennemis", "Enemy strength", "Gegnerstärke", "Forza dei nemici", "Fuerza enemiga"]), match c.mods.enemies {
                     50 => pick(["Facile", "Easy", "Leicht", "Facile", "Fácil"]),
                     150 => pick(["Difficile", "Hard", "Schwer", "Difficile", "Difícil"]),
                     200 => pick(["Très difficile", "Very hard", "Sehr schwer", "Molto difficile", "Muy difícil"]),
                     300 => pick(["Extrême", "Extreme", "Extrem", "Estrema", "Extrema"]),
                     _ => pick(["Origine", "Original", "Original", "Originale", "Original"]) }.into(),
-                pick(["Les ennemis frappent plus fort et résistent mieux.", "Enemies hit harder and withstand more.", "Gegner treffen härter und halten mehr aus.", "I nemici colpiscono più forte e resistono di più.", "Los enemigos pegan más fuerte y resisten más."]), true),
+                pick(["Dégâts infligés par les ennemis.", "Damage dealt by the enemies.", "Von Gegnern verursachter Schaden.", "Danni inflitti dai nemici.", "Daño causado por los enemigos."]), true),
+            Line::EnemyHp => (pick(["PV des ennemis", "Enemy HP", "Gegner-HP", "PV dei nemici", "PV enemigos"]), times(c.mods.enemy_hp),
+                pick(["Même nombre affiché, mais chaque coup en retire moins.", "Same number shown, but each hit takes less of it.", "Gleiche Anzeige, aber jeder Treffer zieht weniger ab.", "Stesso numero mostrato, ma ogni colpo ne toglie meno.", "Mismo número en pantalla, pero cada golpe quita menos."]), true),
             Line::Damage => (pick(["Dégâts infligés", "Damage dealt", "Verursachter Schaden", "Danni inflitti", "Daño causado"]), times(c.mods.damage),
                 pick(["Attaques, magies et chimères de l'équipe.", "Attacks, spells and aeons of the party.", "Angriffe, Zauber und Bestia der Gruppe.", "Attacchi, magie ed Eoni della squadra.", "Ataques, magias y eones del equipo."]), true),
             Line::Defense => (pick(["Défense de l'équipe", "Party defense", "Abwehr der Gruppe", "Difesa della squadra", "Defensa del equipo"]), times(c.mods.defense),
@@ -611,6 +644,20 @@ mod tests {
                 if w > room { bad.insert(format!("{lang:?} {what}: {w} > {room}: {t}")); }
                 for c in t.chars() { if font::button(c).is_none() && font.lookup_glyph_index(c) == 0 { bad.insert(format!("{lang:?} no glyph {c:?}")); } }
             };
+            use self_update::{Failure, State};
+            for update in [State::Downloading(100), State::Ready, State::Failed(Failure::Download), State::Failed(Failure::Damaged), State::Failed(Failure::Folder), State::Idle] {
+                self_update::pretend(update);
+                let mut m = Menu::new_value(true, 0, false);
+                let Some(i) = m.lines_value().iter().position(|l| *l == Line::Update) else { continue };
+                m.here_value = Some(i);
+                for confirm in [false, true] {
+                    m.confirm = confirm;
+                    let (name_value, value, help, arrows) = m.texts(&Line::Update, false);
+                    let value = m.shown_value(&Line::Update, true, value, arrows);
+                    check("name", &name_value, 23.0, false, (right_value - left_value - 48).saturating_sub(font::text_width(&value, 23.0, false) as usize));
+                    for (k, line) in wrap(help, right_value - left_value - 24).iter().enumerate() { check("help", line, HELP, false, if k < 2 { right_value - left_value - 24 } else { 0 }); }
+                }
+            }
             for (window, title) in [(true, false), (false, false), (true, true)] {
                 let hints = |m: &Menu, check: &mut dyn FnMut(&str, &str, f32, bool, usize)| {
                     let all = m.hints();

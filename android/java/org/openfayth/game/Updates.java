@@ -10,7 +10,7 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Reads the number of the latest release on GitHub. Nothing is sent, downloaded or installed; silent without internet. */
+/** Reads the number of the latest release on GitHub. Nothing is sent or installed; silent without internet. See Engine for the update. */
 final class Updates {
     private static final String PAGE = "https://github.com/mugigi/OpenFayth/releases/latest";
     private static final Pattern VERSION = Pattern.compile("(\\d{1,4})\\.(\\d{1,4})\\.(\\d{1,4})$");
@@ -28,7 +28,7 @@ final class Updates {
                 page.setReadTimeout(8000);
                 String address = page.getHeaderField("Location");
                 page.disconnect();
-                String current = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+                String current = Engine.version(activity);
                 if (address == null || number(address) <= number(current)) return;
                 String version = address.substring(address.lastIndexOf('v') + 1);
                 activity.runOnUiThread(() -> {
@@ -49,7 +49,7 @@ final class Updates {
     }
 
     /** "…1.2.10" as one number that can be compared; -1 if there is none. */
-    private static long number(String text) {
+    static long number(String text) {
         Matcher m = VERSION.matcher(text);
         if (!m.find()) return -1;
         return Long.parseLong(m.group(1)) * 100_000_000 + Long.parseLong(m.group(2)) * 10_000 + Long.parseLong(m.group(3));

@@ -1,6 +1,7 @@
 # Builds OpenFayth Setup (one program that compiles the game on the player's computer) for Windows and Linux and
-# publishes it as a release, on a tag "setup-v*". The program holds the sources, Rust, Zig and SDL2: no game code
-# and no game data. It is proved by building with it, without a disc, with nothing else in the PATH.
+# publishes it as a release, on a tag "setup-v*". The program holds the engine already compiled for each system, the
+# sources of the game code library, Rust, Zig and SDL2: no game code and no game data. It is proved by building with
+# it, without a disc, with nothing else in the PATH. Each engine is also published alone (engine-*.tar.gz, engines.txt).
 # The result of each run is also left on the branch "ci-report".
 name: Setup
 on:
@@ -33,8 +34,48 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: log-shell, path: log/*, if-no-files-found: ignore }
+  # The engine for each system, from the public sources only, compiled and linked as the setup does on a player's computer.
+  engines:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+          rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-linux-android
+      - name: Libraries for the window
+        run: sudo apt-get update -q && sudo apt-get install -yq libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - name: Build the engines
+        run: |
+          set -o pipefail; mkdir -p log release
+          (cd "$RUNNER_TEMP"
+           curl -sSfL --retry 3 -o zig.tar.xz https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz
+           echo "d45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea  zig.tar.xz" | sha256sum -c
+           tar xf zig.tar.xz)
+          {
+            cargo build --locked --release --manifest-path tools/setup/app/Cargo.toml --bin openfayth-setup
+            cargo fetch --locked --manifest-path game/Cargo.toml
+            for t in windows linux handheld android; do
+              tools/setup/app/target/release/openfayth-setup --engine --target $t --source . --rust "$(rustc --print sysroot)" \
+                --cargo-home "${CARGO_HOME:-$HOME/.cargo}" --zig "$RUNNER_TEMP/zig-linux-x86_64-0.13.0/zig" \
+                --work "$RUNNER_TEMP/engine-$t" --out "engines/$t"
+              program=$(ls "engines/$t" | grep -v '^engine\.txt$')
+              tar czf "release/engine-$t.tar.gz" -C "engines/$t" "$program" engine.txt
+              echo "$t $(sed -n 's/^interface=//p' "engines/$t/engine.txt") $(stat -c %s "release/engine-$t.tar.gz")" \
+                "$(sha256sum "release/engine-$t.tar.gz" | cut -d' ' -f1)" >> release/engines.txt
+              rm -rf "$RUNNER_TEMP/engine-$t"
+            done
+            cat release/engines.txt
+          } 2>&1 | tee log/engines.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: engines, path: engines, compression-level: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: program-engines, path: release/*, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: log-engines, path: log/*, if-no-files-found: ignore }
   build:
-    needs: shell
+    needs: [shell, engines]
     strategy:
       fail-fast: false
       matrix:
@@ -82,13 +123,15 @@ jobs:
             | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"
       - uses: actions/download-artifact@v4
         with: { name: shell, path: shell }
+      - uses: actions/download-artifact@v4
+        with: { name: engines, path: engines }
       - name: Pack
         run: |
           set -o pipefail
           E=""; if [ "$RUNNER_OS" = Windows ]; then E=.exe; fi
           T=tools/setup/app/target/release
           $T/openfayth-pack$E --repo . --setup $T/openfayth-setup$E --host ${{ matrix.name }} \
-            --shell shell/shell.apk --work "$RUNNER_TEMP/pack" --out "out/OpenFayth-Setup$E" 2>&1 | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"
+            --shell shell/shell.apk --engines engines --work "$RUNNER_TEMP/pack" --out "out/OpenFayth-Setup$E" 2>&1 | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"
           ls -l out | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"
           rm -rf "$RUNNER_TEMP/pack"
       - name: Build the game without a disc, with nothing but the packed program
@@ -104,15 +147,27 @@ jobs:
               2>&1 | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"
             ls -l "game $target" | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"
             test ! -d "game $target/work"
+            grep -q "^target=$target$" "game $target/game-code.txt"
+            # A second run over the same folder only replaces the engine.
+            /usr/bin/env -u RUSTUP_HOME -u CARGO_HOME -u RUSTUP_TOOLCHAIN -u CC -u RUSTFLAGS PATH="$CLEAN" OPENFAYTH_LANG=en \
+              "./OpenFayth-Setup$E" --build --stub --target $target --out "game $target" > update.txt
+            cat update.txt | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"
+            grep -q "Updating the program" update.txt
+            if grep -q "Compiling" update.txt; then exit 1; fi
           done
           if [ "$RUNNER_OS" = Windows ]; then
-            test -f "game windows/OpenFayth.exe" -a -f "game windows/SDL2.dll" -a -f "game windows/openfayth.ini"
+            test -f "game windows/OpenFayth.exe" -a -f "game windows/game_code.dll" -a -f "game windows/SDL2.dll" -a -f "game windows/openfayth.ini"
           else
-            test -x "game linux/OpenFayth" -a -f "game linux/libSDL2-2.0.so.0" -a -f "game linux/openfayth.ini"
+            test -x "game linux/OpenFayth" -a -f "game linux/libgame_code.so" -a -f "game linux/libSDL2-2.0.so.0" -a -f "game linux/openfayth.ini"
           fi
           test -f "game android/OpenFayth.apk"
+          # The names of the files are written as they are in an archive: no need for unzip, which failed on Windows.
+          grep -aoE 'lib/arm64-v8a/lib(main|game_code)\.so' "game android/OpenFayth.apk" | sort -u | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"
+          test "$(grep -aoE 'lib/arm64-v8a/lib(main|game_code)\.so' "game android/OpenFayth.apk" | sort -u | wc -l)" -eq 2
           if [ "$RUNNER_OS" = Linux ]; then "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify -v "game android/OpenFayth.apk" | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt"; fi
-          file "game handheld/ffx-play" | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt" | grep -q aarch64
+          for f in ffx-play libgame_code.so; do
+            file "game handheld/$f" | tee -a "$GITHUB_WORKSPACE/log/${{ matrix.name }}.txt" | grep -q aarch64
+          done
       - name: Archive
         run: |
           # A download loses the right to run a file: the Linux program travels in an archive.
@@ -125,6 +180,7 @@ jobs:
         with: { name: "log-${{ matrix.name }}", path: log/* , if-no-files-found: ignore }
   release:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,12 +192,15 @@ jobs:
           cat > notes.md <<'N'
           One program that builds OpenFayth on your computer from your own Final Fantasy X disc image (European version, `.iso`). Nothing else to install, and no internet connection needed. No game data is included.
 
-          **New in 1.2.5**
+          **New in 1.3.0**
 
-          - **Main menu and intro logos in real 16:9**, with sharper outlines from 1080 lines up.
-          - **Enemy difficulty** (easy to extreme), and multipliers for the **damage dealt**, the **party's defense** and the **AP earned**. In *Mods*, off by default.
-          - **Update notice**: the setup, the game and the Android app tell you when a newer version exists. Nothing is sent or installed; it can be turned off.
-          - **Android**: on devices that keep their navigation bar on screen, the bottom of the picture, where the subtitles are, should no longer be cut off.
+          - **One-click updates** (Windows, Linux, Linux handhelds, Android): from now on, the game offers newer versions and installs them by itself in a few seconds, only if you say yes. You need the long build one more time for this version; later ones should rarely need it.
+          - **Music**: the piano notes of "To Zanarkand" no longer play twice.
+          - **Smoothness**: the frame rate no longer drops for several seconds after a change of place.
+          - **Full screen** is remembered.
+          - **Enemies**: their strength and their HP are now two settings.
+          - **Title screen in 16:9**: the settings menu is no longer mirrored on the sides.
+          - **Android**: real full screen on devices that keep their navigation bar (AYN Odin 2 Portal).
 
           To update, run the new program and choose the same folder: your saves and settings are kept.
 
@@ -149,6 +208,8 @@ jobs:
           |---|---|
           | Windows 64-bit | `OpenFayth-Setup-windows-x86_64.exe` |
           | Linux 64-bit | `OpenFayth-Setup-linux-x86_64.tar.gz` |
+
+          The files `engine-*.tar.gz` and `engines.txt` are for updates of a game already built: there is no need to download them.
 
           1. Download the file (Linux: unpack it) and start the program.
           2. Choose your disc image.
@@ -164,7 +225,7 @@ jobs:
           N
           gh release create "$GITHUB_REF_NAME" out/* --latest --title "OpenFayth Setup ${GITHUB_REF_NAME#setup-v}" --notes-file notes.md
   report:
-    needs: [shell, build, release]
+    needs: [shell, engines, build, release]
     if: always()
     runs-on: ubuntu-latest
     steps:

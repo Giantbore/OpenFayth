@@ -4,15 +4,19 @@
 your disc image ──► tools/generate.py ──► game/generated/   (ignored by git)
                       │  ps2-emit            fns_00..28      the executable, 11,445 functions
                       │  gen-modules         modules_aot     code modules loaded during the game
-                      │                      ffx-dispatch    address → function table, fallback interpreter
+                      │                      game-code       address → function tables, title module
                       ▼
 crates/  ───────────────────────────────►  game/ffx-play     window, input, menu, engine thread
 ```
 
 On Android, `game/ffx-play` is built as a library (`src/lib.rs`) and `android/` packages it.
 
-Two Cargo workspaces are needed because Cargo refuses to open a workspace whose members do not exist: the root one has
-no game code and always builds; `game/` can only be used after the generation.
+The program is in two parts. The engine (`game/ffx-play`) holds nothing of the game and can be compiled beforehand by
+anybody. The translated game is a shared library (`game_code.dll`, `libgame_code.so`) that the engine loads at start,
+through the frozen interface of `crates/game-abi`; `crates/dispatch` (`ffx-dispatch`) calls its functions.
+
+There are three Cargo workspaces: the root one and `game/` (the engine) hold no game code and always build;
+`game/generated/` is the workspace of the library, written by the generation.
 
 ## Generation
 

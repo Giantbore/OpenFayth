@@ -20,6 +20,13 @@ BEFORE=$(cat "$G" 2>/dev/null)
 [ -n "$BEFORE" ] && { echo performance > "$G"; } 2>/dev/null
 chmod +x ./ffx-play 2>/dev/null
 ./ffx-play > "$LOG" 2>&1
-echo "exit code: $?" >> "$LOG"
+CODE=$?
+# An update installed from the menu that cannot start is taken back (ffx-play.trial goes at its first picture).
+if [ "$CODE" != 0 ] && [ -f ffx-play.trial ] && [ -f ffx-play.old ]; then
+  mv -f ffx-play.old ffx-play && rm -f ffx-play.trial
+  FFX_UPDATE_FAILED=1 ./ffx-play >> "$LOG" 2>&1
+  CODE=$?
+fi
+echo "exit code: $CODE" >> "$LOG"
 [ -n "$BEFORE" ] && { echo "$BEFORE" > "$G"; } 2>/dev/null
 exit 0

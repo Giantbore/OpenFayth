@@ -34,6 +34,31 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
         return new String[] {"SDL2", "main"};
     }
 
+    /** The engine of an update, loaded instead of the one of the APK. */
+    private File newerEngine;
+
+    @Override
+    public void loadLibraries() {
+        newerEngine = Engine.toLoad(this);
+        if (newerEngine != null) {
+            org.libsdl.app.SDL.loadLibrary("SDL2", this);
+            try {
+                System.load(newerEngine.getAbsolutePath());
+                return;
+            } catch (UnsatisfiedLinkError e) {
+                android.util.Log.e("OpenFayth", "update refused by the system", e);
+                Engine.forget(this);
+                newerEngine = null;
+            }
+        }
+        super.loadLibraries();
+    }
+
+    @Override
+    protected String getMainSharedObject() {
+        return newerEngine != null ? newerEngine.getAbsolutePath() : super.getMainSharedObject();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         setEnvironment();   // before SDL and the game read it
@@ -47,8 +72,16 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(params);
         }
+        clearBars();
         immersive();
         keepClearOfBars();
+        // The AYN Odin 2 Portal shows its bar again while the game starts, then keeps a black strip in its place.
+        // Cause and remedy first found by ZeldaWWHDRecomp (#212) and spirit-tracks-recomp (#57).
+        for (int delay : new int[] {500, 1500}) getWindow().getDecorView().postDelayed(this::immersive, delay);
+        for (int delay : new int[] {2500, 4500, 7500}) getWindow().getDecorView().postDelayed(this::freeCoveredScreen, delay);
+
+        // Ten seconds without a crash: the update is good.
+        if (newerEngine != null) getWindow().getDecorView().postDelayed(() -> Engine.works(this), 10_000);
 
         controls = new TouchControls(this, getIntent().getBooleanExtra(EXTRA_HAPTICS, true),
                 getIntent().getIntExtra(EXTRA_OPACITY, 50));
@@ -77,6 +110,8 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
             Os.setenv("FFX_WITHOUT_LAUNCHER", "1", true);
             Os.setenv("FFX_KEEP_LOGS", SetupActivity.keepLogs(this) ? "1" : "0", true);
             Os.setenv("FFX_PLAY_QUIT_PAD", "1", true);
+            // Otherwise SDL asks Android for a window with its bars, and some devices keep their room.
+            Os.setenv("FFX_PLAY_FULLSCREEN", "1", true);
             if (getIntent().getBooleanExtra(EXTRA_VULKAN, false)) Os.unsetenv("FFX_GLES");
             else Os.setenv("FFX_GLES", "1", true);
             String snapshot = getIntent().getStringExtra(EXTRA_SNAPSHOT);
@@ -90,6 +125,37 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
         } catch (ErrnoException e) {
             throw new IllegalStateException("Cannot set the game environment", e);
         }
+    }
+
+    /** The game draws on the whole screen, behind the bars too: one that stays has no background of its own. */
+    @SuppressWarnings("deprecation")
+    private void clearBars() {
+        android.view.Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(android.graphics.Color.TRANSPARENT);
+        window.setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+    }
+
+    /** If a bar still takes a part of the screen, shows it and hides it again: then the system gives the room back. */
+    private void freeCoveredScreen() {
+        if (Build.VERSION.SDK_INT < 30 || isFinishing() || !hasWindowFocus() || isInMultiWindowMode()) return;
+        View decor = getWindow().getDecorView();
+        android.util.DisplayMetrics screen = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(screen);
+        WindowInsets insets = decor.getRootWindowInsets();
+        boolean covered = decor.getHeight() < screen.heightPixels || mSurface.getHeight() < screen.heightPixels
+                || insets != null && insets.isVisible(WindowInsets.Type.navigationBars());
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (!covered || bars == null) return;
+        android.util.Log.i("OpenFayth", "screen covered: window " + decor.getHeight() + ", surface " + mSurface.getHeight()
+                + ", screen " + screen.heightPixels);
+        bars.show(WindowInsets.Type.systemBars());
+        decor.postDelayed(this::immersive, 150);
     }
 
     private void immersive() {
@@ -119,7 +185,11 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) immersive();
+        if (hasFocus) {
+            immersive();
+            // After a dialog, the bar can come back a little later.
+            getWindow().getDecorView().postDelayed(this::immersive, 500);
+        }
         else if (controls != null) controls.releaseAll();
     }
 
@@ -180,7 +250,10 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
     private void confirmQuit() {
         new AlertDialog.Builder(this)
                 .setMessage("Quit the game? Unsaved progress will be lost.")
-                .setPositiveButton("Quit", (dialog, which) -> finish())
+                .setPositiveButton("Quit", (dialog, which) -> {
+                    Engine.works(this);   // closed by the player, not by a crash
+                    finish();
+                })
                 .setNegativeButton("Keep playing", null)
                 .show();
     }

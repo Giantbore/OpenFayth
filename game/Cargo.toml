@@ -1,53 +1,9 @@
-# The game itself. `generated/` is written by tools/generate.py from your own disc and is ignored by git:
-# nothing in this workspace can be built before that (see README.md).
+# The game executable, without any game code: it loads the library built from `generated/` (its own workspace,
+# written by tools/generate.py from your own disc and ignored by git).
 [workspace]
 resolver = "2"
-members = [
-    "ffx-play",
-    "generated/fns_00",
-    "generated/fns_01",
-    "generated/fns_02",
-    "generated/fns_03",
-    "generated/fns_04",
-    "generated/fns_05",
-    "generated/fns_06",
-    "generated/fns_07",
-    "generated/fns_08",
-    "generated/fns_09",
-    "generated/fns_10",
-    "generated/fns_11",
-    "generated/fns_12",
-    "generated/fns_13",
-    "generated/fns_14",
-    "generated/fns_15",
-    "generated/fns_16",
-    "generated/fns_17",
-    "generated/fns_18",
-    "generated/fns_19",
-    "generated/fns_20",
-    "generated/fns_21",
-    "generated/fns_22",
-    "generated/fns_23",
-    "generated/fns_24",
-    "generated/fns_25",
-    "generated/fns_26",
-    "generated/fns_27",
-    "generated/fns_28",
-    "generated/ffx-dispatch",
-    "generated/modules_aot/aot",
-    "generated/modules_aot/aot_00",
-    "generated/modules_aot/aot_01",
-    "generated/modules_aot/aot_02",
-    "generated/modules_aot/aot_03",
-    "generated/modules_aot/aot_04",
-    "generated/modules_aot/aot_05",
-    "generated/modules_aot/aot_06",
-    "generated/modules_aot/aot_07",
-    "generated/modules_aot/aot_08",
-    "generated/modules_aot/aot_09",
-    "generated/modules_aot/aot_10",
-    "generated/modules_aot/aot_11",
-]
+members = ["ffx-play"]
+exclude = ["generated"]
 
 [workspace.package]
 version = "0.1.0"

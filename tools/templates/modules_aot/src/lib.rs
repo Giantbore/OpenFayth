@@ -5,7 +5,7 @@
 //! module only serves to propose candidates; an identification error therefore cannot run another code.
 //! With no conforming candidate: one interpreted block, then start again.
 use maot_base::{STOP, DRAWING, UNKNOWN, WITHOUT_TICK};
-use ps2_rt::Ctx;
+use game_abi::{Ctx, Drawn, Interpret, OptAddr};
 use std::cell::RefCell;
 
 pub const START_VALUE: u32 = 0x01b0_0000;
@@ -18,7 +18,7 @@ pub struct Stencil {
     /// Positions read again in RAM, in `REREAD` (index << 1 | 1 if a jump target).
     pub r: u32,
     pub nr: u32,
-    pub f: fn(&mut Ctx, u32, u32) -> u64,
+    pub f: extern "C-unwind" fn(&mut Ctx, u32, u32) -> u64,
 }
 
 pub struct Module {
@@ -117,7 +117,7 @@ pub fn module_current() -> u16 { STATE.with(|e| MODULES[e.borrow().current].cid)
 
 /// Runs from `c.entry_pc` up to the first address outside the modules (same rules as `interpreted.rs`).
 /// `drawn`: drawing function taken by the native engine; `block_value`: interprets one block and returns (continuation, jump).
-pub fn execute(c: &mut Ctx, drawn: fn(&mut Ctx, u32) -> bool, block_value: fn(&mut Ctx, u32) -> (u32, bool)) {
+pub extern "C-unwind" fn execute(c: &mut Ctx, drawn: Drawn, block_value: Interpret) {
     let in_value = |pc: u32| (START_VALUE..END).contains(&pc) && pc & 3 == 0;
     let mut pc = c.entry_pc.take().unwrap_or(START_VALUE);
     if in_value(pc) && drawn(c, pc) { pc = c.u32(31); }
@@ -139,7 +139,7 @@ pub fn execute(c: &mut Ctx, drawn: fn(&mut Ctx, u32) -> bool, block_value: fn(&m
         if r & UNKNOWN != 0 {
             count_item(&INTERPRETERS);
             here_value = Function::default();
-            let (next_here, jump_value) = block_value(c, r as u32);
+            let game_abi::Block { next: next_here, jump: jump_value } = block_value(c, r as u32);
             // fall-through outside the module or jump: the flag alone distinguishes the two
             r = next_here as u64 | if jump_value { DRAWING } else { 0 };
         }
@@ -154,5 +154,5 @@ pub fn execute(c: &mut Ctx, drawn: fn(&mut Ctx, u32) -> bool, block_value: fn(&m
             }
         }
     }
-    c.jump = Some(pc);
+    c.jump = OptAddr::Some(pc);
 }

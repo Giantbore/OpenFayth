@@ -557,8 +557,8 @@ impl Ctx {
         }
         w.u32(self.fcr31);
         w.u32(self.pc);
-        w.opt_u32(self.entry_pc);
-        w.opt_u32(self.jump);
+        w.opt_u32(self.entry_pc.get());
+        w.opt_u32(self.jump.get());
         for c in self.cop0.iter() {
             w.u32(*c);
         }
@@ -897,8 +897,8 @@ impl Ctx {
             }
             self.fcr31 = c.u32()?;
             self.pc = c.u32()?;
-            self.entry_pc = c.opt_u32()?;
-            self.jump = c.opt_u32()?;
+            self.entry_pc = c.opt_u32()?.into();
+            self.jump = c.opt_u32()?.into();
             for i in 0..32 {
                 self.cop0[i] = c.u32()?;
             }

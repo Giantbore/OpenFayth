@@ -15,7 +15,9 @@ const USAGE: &str = "usage: openfayth-setup [disc image] [optional disc image]..
        openfayth-setup --build <image> --target <windows|linux|handheld|android> --out <folder>
                        [--work <folder>] [--jobs N] [--copy-disc [--split]] [--extra <image>]... [--keep-logs]
        openfayth-setup --extras-only --extra <image>... --target <...> --out <folder of the game>
-       openfayth-setup --build --stub --target <...> --out <folder>   (test build without a disc)";
+       openfayth-setup --build --stub --target <...> --out <folder>   (test build without a disc)
+       openfayth-setup --engine --target <...> --source <repository> --rust <sysroot> --cargo-home <folder>
+                       --zig <program> --work <folder> --out <folder>   (releases: the engine alone)";
 
 /// The release build has no console of its own on Windows: borrow the caller's.
 fn attach_console() {
@@ -33,6 +35,37 @@ fn attach_console() {
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     ExitCode::from(1)
+}
+
+/// `--engine`: used to make releases.
+fn engine(args: &[std::ffi::OsString]) -> ExitCode {
+    let value = |name: &str| args.chunks(2).find(|p| p[0].to_str() == Some(name)).and_then(|p| p.get(1)).map(PathBuf::from);
+    let target = value("--target").and_then(|t| Target::from_name(t.to_str()?));
+    let (Some(target), Some(source), Some(rust), Some(cargo_home), Some(zig), Some(work), Some(out)) = (
+        target, value("--source"), value("--rust"), value("--cargo-home"), value("--zig"), value("--work"), value("--out"),
+    ) else {
+        return usage();
+    };
+    let full = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+    let mut job = Job::new(None, target, out);
+    job.work = full(work);
+    let toolchain = make::Toolchain { rust: full(rust), cargo_home: full(cargo_home), zig: full(zig) };
+    let log = job.work.with_extension("log");
+    let done = std::fs::File::create(&log)
+        .map_err(|e| make::Failure::NotWritable(e.to_string()))
+        .and_then(|mut file| make::build_engine(&job, &full(source), toolchain, &mut file, &mut |_| {}));
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(f) => {
+            eprintln!("{f:?}");
+            if let Ok(text) = std::fs::read(&log) {
+                let text = String::from_utf8_lossy(&text);
+                let lines: Vec<&str> = text.lines().collect();
+                eprintln!("{}", lines[lines.len().saturating_sub(60)..].join("\n"));
+            }
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn command_line(args: &[std::ffi::OsString]) -> ExitCode {
@@ -111,7 +144,7 @@ fn command_line(args: &[std::ffi::OsString]) -> ExitCode {
     let mut shown = String::new();
     let done = make::run(&job, &AtomicBool::new(false), &mut |stage| {
         let line = match stage {
-            Stage::Compiling(..) => lang.stage(stage),
+            Stage::Compiling(..) | Stage::Updating(_) => lang.stage(stage),
             Stage::Extras(f, _) | Stage::Unpacking(f) | Stage::Translating(f) => format!("{} {} %", lang.stage(stage), (f * 10.0) as u32 * 10),
             Stage::Finishing => lang.stage(stage),
         };
@@ -149,6 +182,9 @@ fn main() -> ExitCode {
     }
     if args.first().and_then(|a| a.to_str()).is_some_and(|a| a.starts_with('-')) {
         attach_console();
+        if args[0] == "--engine" {
+            return engine(&args[1..]);
+        }
         return command_line(&args);
     }
     let images: Vec<_> = args.into_iter().map(PathBuf::from).collect();

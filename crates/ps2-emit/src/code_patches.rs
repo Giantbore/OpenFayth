@@ -48,7 +48,7 @@ pub static PATCHES: &[PatchValue] = &[
         lines_value: &[
             "// FFX_169 (Render-Fix patch of PCSX2): 0x0011973C 0x3C0143FA",
             "// (500.0) -> 0x3C014440 (768.0).",
-            "c.set32(1, if *ps2_rt::FFX_169_FIX { 0x44400000 } else { 0x43fa0000 });",
+            "c.set32(1, if c.ffx_169_fix() { 0x44400000 } else { 0x43fa0000 });",
         ],
     },
     PatchValue {
@@ -58,7 +58,7 @@ pub static PATCHES: &[PatchValue] = &[
         lines_value: &[
             "// FFX_169 (Render-Fix patch of PCSX2): 0x00176144 0x3C014400",
             "// (512.0) -> 0x3C01442B (684.0 = 512 x (16/9)/(4/3)).",
-            "c.set32(1, if *ps2_rt::FFX_169_FIX { 0x442b0000 } else { 0x44000000 });",
+            "c.set32(1, if c.ffx_169_fix() { 0x442b0000 } else { 0x44000000 });",
         ],
     },
     PatchValue {
@@ -72,9 +72,9 @@ pub static PATCHES: &[PatchValue] = &[
             "// 0x001A5974/78) : 0x3F19999A (0.6) = 0.8 x (4/3)/(16/9).",
             "// The game code is statically recompiled: patching RAM does not",
             "// change the instruction already translated, hence this test here.",
-            "if *ps2_rt::FFX_169 {",
-            "    c.set32(1, ps2_rt::FFX_169_FX.to_bits());",
-            "    ps2_rt::fx169_note_camera(*ps2_rt::FFX_169_FX);",
+            "if c.ffx_169() {",
+            "    c.set32(1, c.ffx_169_fx().to_bits());",
+            "    c.fx169_note_camera(c.ffx_169_fx());",
             "} else {",
             "    c.set32(1, 0x3f4c0000);",
             "    c.set64(1, c.u64(1) | 0xcccd);",

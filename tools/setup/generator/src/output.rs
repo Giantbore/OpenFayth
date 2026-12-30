@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use crate::disc::{self, Disc, SECTOR};
 use crate::eu::{self, EuTable};
 use crate::overlays::{self, BASE};
-use crate::{guarded, interpreter_ops, sha256::sha256, Error};
+use crate::{guarded, sha256::sha256, Error};
 
 /// The data files are those of this disc; the other discs are brought to its addresses.
 const SERIAL: &str = "SCES_504.91";
 /// Files that only the English disc lacks: later numbers are lower there.
 const ENGLISH_GAP: (usize, usize) = (434, 28);
 const CHUNK: &str = "400"; // functions per crate
-const CRATES: usize = 29; // number of fns_NN crates (listed in game/Cargo.toml)
-const MODULE_CRATES: usize = 12; // number of modules_aot/aot_NN crates (listed in game/Cargo.toml)
+const CRATES: usize = 29; // number of fns_NN crates
+const MODULE_CRATES: usize = 12; // number of modules_aot/aot_NN crates
 /// Return points of the game's task switcher, in the middle of functions.
 const EXTRA_ENTRIES: [&str; 3] = ["0x171264", "0x17142c", "0x17124c"];
 const FILE_TABLE_LSN: u64 = 280; // `cdrom.mdg`, the game's own file table
@@ -56,14 +56,38 @@ fn manifest<N: AsRef<str>, P: AsRef<str>>(name: &str, deps: &[(N, P)]) -> String
 fn write_fns(out: &Path, n: usize, code: &str) -> Result<(), Error> {
     let name = format!("fns_{n:02}");
     let dir = out.join(&name);
-    write(&dir.join("Cargo.toml"), &manifest(&name, &[("ps2-rt", "../../../crates/ps2-rt")]))?;
+    write(&dir.join("Cargo.toml"), &manifest(&name, &[("game-abi", "../../../crates/game-abi")]))?;
     let lib = format!(
         "//! Recompiled functions, blocks f{n:02} (splitting, copy).\n//! Generated automatically: do not edit by hand.\n\n\
-         #![allow(non_snake_case, non_camel_case_types, unused_mut, unused_assignments, unused_variables)]\n\n\
-         pub use ps2_rt::Ctx;\n\npub mod f{n:02};\n"
+         #![allow(unused_imports, non_snake_case, non_camel_case_types, unused_mut, unused_assignments, unused_variables)]\n\n\
+         pub use game_abi::Ctx;\n\npub mod f{n:02};\n"
     );
     write(&dir.join("src").join("lib.rs"), &lib)?;
-    write(&dir.join("src").join(format!("f{n:02}.rs")), code)
+    write(&dir.join("src").join(format!("f{n:02}.rs")), &library_code(code)?)
+}
+
+/// An emitted source for the game code library: C calling convention, only `game-abi` visible.
+fn library_code(text: &str) -> Result<String, Error> {
+    let mut out = String::with_capacity(text.len() + text.len() / 64);
+    for line in text.split_inclusive('\n') {
+        if line.trim_end() == "use ps2_rt::Ctx;" {
+            out += "use game_abi::{Ctx, OptAddr};\n";
+        } else if line.starts_with("pub fn ") && line.contains("(c: &mut Ctx") {
+            out += "pub extern \"C-unwind\" fn ";
+            out += &line["pub fn ".len()..];
+        } else {
+            out += line;
+        }
+    }
+    for field in ["c.jump", "c.entry_pc"] {
+        for value in ["Some(", "None"] {
+            out = out.replace(&format!("{field} = {value}"), &format!("{field} = OptAddr::{value}"));
+        }
+    }
+    if out.contains("ps2_rt") {
+        return Err(Error::new("the translator wrote code that the game library cannot use (ps2_rt)"));
+    }
+    Ok(out)
 }
 
 fn hex(text: &str) -> Result<u32, Error> {
@@ -72,7 +96,7 @@ fn hex(text: &str) -> Result<u32, Error> {
     u32::from_str_radix(t, 16).map_err(|_| Error::new(format!("'{text}' is not an address")))
 }
 
-/// A line `    (0x<start>, 0x<end>, crate::fNN::name),` of the emitted table, rewritten for its crate.
+/// A line `    (0x<start>, 0x<end>, crate::fNN::name),` of the emitted table, as an entry of the library.
 fn table_row(line: &str) -> Option<(u32, u32, String)> {
     let address = |s: &str| {
         let digits = s.strip_prefix("0x")?;
@@ -87,7 +111,7 @@ fn table_row(line: &str) -> Option<(u32, u32, String)> {
     if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) || name.is_empty() || !name.chars().all(word) {
         return None;
     }
-    let line = format!("    ({start}, {end}, fns_{number}::f{number}::{name}),");
+    let line = format!("    e({start}, {end}, Some(fns_{number}::f{number}::{name})),");
     Some((address(start)?, address(end)?, line))
 }
 
@@ -102,7 +126,7 @@ fn dispatch_functions(root: &Path, emitted: &str) -> Result<String, Error> {
             Some(end) if a < end => end,
             _ => return Err(Error::new(format!("interpreted entry {text} is outside of the function map"))),
         };
-        rows.insert(before, (a, end, format!("    (0x{a:08x}, 0x{end:08x}, crate::interpreted::execute_elf),")));
+        rows.insert(before, (a, end, format!("    e(0x{a:08x}, 0x{end:08x}, None),")));
     }
     Ok(rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>().join("\n"))
 }
@@ -113,26 +137,75 @@ fn template(root: &Path, path: &[&str]) -> Result<String, Error> {
     read_text(&p)
 }
 
-fn write_dispatch(root: &Path, out: &Path, functions: &str, title_table: &str, title_code: &str) -> Result<(), Error> {
-    let d = out.join("ffx-dispatch");
-    let crates = "../../../crates";
-    let mut deps = vec![
-        ("ffx-rewritten".to_string(), format!("{crates}/ffx-rewritten")),
-        ("modules_aot".to_string(), "../modules_aot/aot".to_string()),
-        ("r5900".to_string(), format!("{crates}/r5900")),
-        ("ps2-rt".to_string(), format!("{crates}/ps2-rt")),
-    ];
-    deps.extend((0..CRATES).map(|n| (format!("fns_{n:02}"), format!("../fns_{n:02}"))));
-    write(&d.join("Cargo.toml"), &manifest("ffx-dispatch", &deps))?;
-    for name in ["lib.rs", "interpreted.rs"] {
-        write(&d.join("src").join(name), &template(root, &["ffx-dispatch", "src", name])?)?;
+/// The crate `game-code`, its workspace and its lock file (only local crates: nothing to download).
+fn write_library(root: &Path, out: &Path, functions: &str, title_table: &str, title_code: &str) -> Result<(), Error> {
+    let d = out.join("game-code");
+    let fns: Vec<String> = (0..CRATES).map(|n| format!("fns_{n:02}")).collect();
+    let aot: Vec<String> = (0..MODULE_CRATES).map(|n| format!("aot_{n:02}")).collect();
+    let mut toml = "# The game code library. Generated by tools/generate.py.\n[package]\nname = \"game-code\"\nversion = \"0.1.0\"\n\
+                    edition = \"2021\"\nlicense = \"GPL-3.0-or-later\"\npublish = false\n\n[lib]\nname = \"game_code\"\n\
+                    crate-type = [\"cdylib\"]\n\n[dependencies]\ngame-abi = { path = \"../../../crates/game-abi\" }\n\
+                    modules_aot = { path = \"../modules_aot/aot\" }\n"
+        .to_string();
+    for name in &fns {
+        toml += &format!("{name} = {{ path = \"../{name}\" }}\n");
     }
-    let text = template(root, &["ffx-dispatch", "src", "dispatch.rs"])?;
-    let text = text.replace("//@FUNCS@", functions).replace("//@TITLE@", title_table);
-    write(&d.join("src").join("dispatch.rs"), &text)?;
-    write(&d.join("src").join("ovl_title.rs"), title_code)?;
-    let emitter = read_text(&root.join("crates").join("ps2-emit").join("src").join("lib.rs"))?;
-    write(&d.join("src").join("interpreted_ops.rs"), &interpreter_ops::build(&emitter)?)
+    write(&d.join("Cargo.toml"), &toml)?;
+    write(&d.join("src").join("lib.rs"), &template(root, &["game-code", "src", "lib.rs"])?)?;
+    let tables = template(root, &["game-code", "src", "tables.rs"])?;
+    let rows = |rows: &str| if rows.is_empty() { String::new() } else { format!("{rows}\n") };
+    let tables = tables.replace("//@FUNCS@\n", &rows(functions)).replace("//@TITLE@\n", &rows(title_table));
+    write(&d.join("src").join("tables.rs"), &tables)?;
+    let title = library_code(title_code)?;
+    write(&d.join("src").join("title.rs"), &format!("#![allow(unused_imports)]\n{title}"))?;
+
+    let mut members = vec!["game-code".to_string()];
+    members.extend(fns.iter().cloned());
+    members.push("modules_aot/aot".into());
+    members.extend(aot.iter().map(|n| format!("modules_aot/{n}")));
+    let mut toml = "# Workspace of the game code library, built once on the player's computer. Generated by tools/generate.py.\n\
+                    [workspace]\nresolver = \"2\"\nmembers = [\n"
+        .to_string();
+    for m in &members {
+        toml += &format!("    \"{m}\",\n");
+    }
+    toml += "]\n\n[profile.release]\nopt-level = 3\nlto = \"thin\"\ncodegen-units = 1\ndebug = 0\ndebug-assertions = false\n\
+             overflow-checks = false\n\n# Faster to build, slower to run.\n[profile.quick]\ninherits = \"release\"\nlto = false\n\
+             codegen-units = 16\nincremental = true\n";
+    write(&out.join("Cargo.toml"), &toml)?;
+    write(&out.join("Cargo.lock"), &lock_file(&fns))
+}
+
+/// The lock file of that workspace, as cargo writes it (packages in name order).
+fn lock_file(fns: &[String]) -> String {
+    let maot: Vec<String> = (0..MODULE_CRATES).map(|n| format!("maot_{n:02}")).collect();
+    let both = vec!["game-abi".to_string(), "maot_base".to_string()];
+    let mut packages: Vec<(String, Vec<String>)> = fns.iter().map(|n| (n.clone(), vec!["game-abi".to_string()])).collect();
+    packages.extend(maot.iter().map(|n| (n.clone(), both.clone())));
+    let mut library = fns.to_vec();
+    library.extend(["game-abi".to_string(), "modules_aot".to_string()]);
+    let mut switch = maot.clone();
+    switch.extend(both);
+    packages.extend([
+        ("game-abi".to_string(), vec![]),
+        ("game-code".to_string(), library),
+        ("maot_base".to_string(), vec!["game-abi".to_string()]),
+        ("modules_aot".to_string(), switch),
+    ]);
+    packages.sort();
+    let mut out = "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n".to_string();
+    for (name, mut deps) in packages {
+        out += &format!("\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+        if !deps.is_empty() {
+            deps.sort();
+            out += "dependencies = [\n";
+            for d in deps {
+                out += &format!(" \"{d}\",\n");
+            }
+            out += "]\n";
+        }
+    }
+    out
 }
 
 /// Wraps a raw module in the smallest ELF that ps2-emit accepts.
@@ -410,13 +483,14 @@ fn run(root: &Path, iso: &Path, out: &Path, progress: &mut dyn FnMut(&'static st
         title_code += &read_text(&p)?;
     }
     let title_table: Vec<String> =
-        rows.iter().map(|r| format!("    ({}, {}, crate::ovl_title::{}),", r[1], r[2], r[0])).collect();
-    write_dispatch(root, &work, &functions, &title_table.join("\n"), &title_code)?;
+        rows.iter().map(|r| format!("    e({}, {}, Some(crate::title::{})),", r[1], r[2], r[0])).collect();
+    write_library(root, &work, &functions, &title_table.join("\n"), &title_code)?;
 
     progress("translating the battle modules", 0.75);
     let aot = work.join("modules_aot");
     write(&aot.join("aot").join("src").join("lib.rs"), &template(root, &["modules_aot", "src", "lib.rs"])?)?;
-    let ops = work.join("ffx-dispatch").join("src").join("interpreted_ops.rs");
+    // The same instruction table as the engine's interpreter.
+    let ops = root.join("crates").join("dispatch").join("src").join("interpreted_ops.rs");
     let log_path = tmp.join("modules.log");
     let mut log = fs::File::create(&log_path).map_err(io(&log_path))?;
     gen_modules::run(&modules, &ops, &aot, false, &mut log);
@@ -454,17 +528,17 @@ pub fn stub(root: &Path, out: &Path) -> Result<(), Error> {
     for n in 0..CRATES {
         write_fns(&work, n, "")?;
     }
-    write_dispatch(root, &work, "", "", "")?;
+    write_library(root, &work, "", "", "")?;
     let aot = work.join("modules_aot");
     write(&aot.join("aot/src/lib.rs"), &template(root, &["modules_aot", "src", "lib.rs"])?)?;
     let crates = "../../../../crates";
     let dep = |name: &str| (name.to_string(), format!("{crates}/{name}"));
     for n in 0..MODULE_CRATES {
         let dir = aot.join(format!("aot_{n:02}"));
-        write(&dir.join("Cargo.toml"), &manifest(&format!("maot_{n:02}"), &[dep("ps2-rt"), dep("maot_base")]))?;
+        write(&dir.join("Cargo.toml"), &manifest(&format!("maot_{n:02}"), &[dep("game-abi"), dep("maot_base")]))?;
         write(&dir.join("src/lib.rs"), "")?;
     }
-    let mut deps = vec![dep("ps2-rt"), dep("r5900"), dep("maot_base")];
+    let mut deps = vec![dep("game-abi"), dep("maot_base")];
     deps.extend((0..MODULE_CRATES).map(|n| (format!("maot_{n:02}"), format!("../aot_{n:02}"))));
     write(&aot.join("aot/Cargo.toml"), &manifest("modules_aot", &deps))?;
     write(

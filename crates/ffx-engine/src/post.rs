@@ -297,6 +297,8 @@ pub struct Post {
     pub widen: bool,
     /// The image to widen: 1 = title screen, 2 = logo on a plain background, 0 = anything else.
     pub title: u8,
+    /// The image that the sides continue, if it is not the displayed one: a settings menu is not reflected.
+    pub sides_from: Option<wgpu::TextureView>,
     sides: Option<crate::borders::Sides>,
     /// `tube_full` in a depth pass (see `apply_then`).
     tube_full_2d: wgpu::RenderPipeline,
@@ -544,6 +546,7 @@ impl Post {
             smooth: false,
             widen: false,
             title: 0,
+            sides_from: None,
             sides: None,
             tube_full_2d,
             tube_distort,
@@ -754,7 +757,7 @@ impl Post {
         let mut e = m.device.create_command_encoder(&Default::default());
         let sides = crate::borders::frame_value(target_size, [scene.width_value, scene.height_value], parameters.aspect).filter(|_| self.widen).map(|c| {
             let sides = self.sides.get_or_insert_with(|| crate::borders::Sides::new_value(m, self.format));
-            sides.prepare(m, &mut e, &scene.view_value, c, parameters.return_it, self.title);
+            sides.prepare(m, &mut e, self.sides_from.as_ref().unwrap_or(&scene.view_value), c, parameters.return_it, self.title);
             &*sides
         });
         {

@@ -97,8 +97,9 @@ impl VoiceSpu {
     }
 
     pub fn key_on(&mut self, ram: &[u8]) {
+        // The loop address is left alone: the game writes it before the note, and many of its
+        // samples hold no loop start mark (the piano then replayed whole notes).
         self.nax = self.ssa;
-        self.lsax = self.ssa;
         self.hist = [0; 2];
         self.counter = 0;
         self.prec = 0;

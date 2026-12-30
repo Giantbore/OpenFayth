@@ -7,7 +7,6 @@
 
 mod disc;
 mod eu;
-mod interpreter_ops;
 mod output;
 mod overlays;
 mod sha256;
@@ -40,13 +39,16 @@ pub struct DiscInfo {
     pub serial: String,
     /// Language of the disc, in English (such as `French`).
     pub language: &'static str,
+    /// SHA-256 of its executable (brought to the translated addresses), to know the same disc again.
+    pub sha256: String,
 }
 
 /// Checks that `iso` is a supported disc with the expected program.
 pub fn check_disc(iso: &Path) -> Result<DiscInfo, Error> {
     guarded(|| {
         let opened = disc::open(iso)?;
-        Ok(DiscInfo { language: disc::language(&opened.serial), serial: opened.serial })
+        let sha256 = sha256::sha256(&opened.elf).iter().map(|b| format!("{b:02x}")).collect();
+        Ok(DiscInfo { language: disc::language(&opened.serial), serial: opened.serial, sha256 })
     })
 }
 

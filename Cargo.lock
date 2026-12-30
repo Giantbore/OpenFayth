@@ -205,6 +205,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffx-dispatch"
+version = "0.1.0"
+dependencies = [
+ "ffx-rewritten",
+ "game-abi",
+ "ps2-rt",
+ "r5900",
+]
+
+[[package]]
 name = "ffx-engine"
 version = "0.1.0"
 dependencies = [
@@ -337,6 +347,10 @@ dependencies = [
  "pin-project-lite",
  "slab",
 ]
+
+[[package]]
+name = "game-abi"
+version = "0.1.0"
 
 [[package]]
 name = "gen-modules"
@@ -567,7 +581,7 @@ dependencies = [
 name = "maot_base"
 version = "0.1.0"
 dependencies = [
- "ps2-rt",
+ "game-abi",
 ]
 
 [[package]]
@@ -786,6 +800,7 @@ version = "0.1.0"
 dependencies = [
  "ffx-assets",
  "ffx-sound",
+ "game-abi",
  "libloading",
  "r5900",
 ]

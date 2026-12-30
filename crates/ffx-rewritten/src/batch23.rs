@@ -152,7 +152,7 @@ pub fn calls_setting_a_day_a9fb0(c: &mut Ctx) {
 /// - Return: none (`j`, no `jr ra`); `jump = 0x0011ca28`.
 pub fn skip_input_ca28(c: &mut Ctx) {
     c.set32(A1, c.u32(A1).wrapping_add(1));
-    c.jump = Some(FN_INPUT_CA28);
+    c.jump = ps2_rt::OptAddr::Some(FN_INPUT_CA28);
 }
 
 /// `FUN_0011d5e8` @ 0x0011d5e8..0x0011d618 — jumps directly to the
@@ -163,7 +163,7 @@ pub fn skip_input_ca28(c: &mut Ctx) {
 /// - Return: none (`jump = 0x0011d590`).
 pub fn skip_trampoline_d590(c: &mut Ctx) {
     c.set32(A1, 6);
-    c.jump = Some(FN_TRAMPOLINE_D590);
+    c.jump = ps2_rt::OptAddr::Some(FN_TRAMPOLINE_D590);
 }
 
 /// `FUN_0011d598` @ 0x0011d598..0x0011d5c0 — calls `FUN_0011d370` with the
@@ -247,9 +247,9 @@ pub fn chosen_output_per_state(c: &mut Ctx) {
     let byte = c.lb(BASE_TABLE_STATES.wrapping_add(13));
     c.set32(V0, 1);
     if byte == 0 {
-        c.jump = Some(FN_OUTPUT_162488);
+        c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_162488);
     } else if byte == 1 {
-        c.jump = Some(FN_OUTPUT_160CB8);
+        c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_160CB8);
     } else {
         return_value(c);
     }
@@ -273,7 +273,7 @@ pub fn calls_then_skip_14738(c: &mut Ctx) {
     c.set64(RA, c.ld(stack.wrapping_add(16)));
     c.set64(S0, c.ld(stack));
     c.set32(SP, stack.wrapping_add(32));
-    c.jump = Some(0x0011_4738);
+    c.jump = ps2_rt::OptAddr::Some(0x0011_4738);
 }
 
 /// `FUN_0011be48` @ 0x0011be48..0x0011bedc — initializes the tracking area
@@ -329,7 +329,7 @@ pub fn initialise_zone_5808c0(c: &mut Ctx) {
     c.set32(A0, c.lw(zone_final.wrapping_add(12)));
     c.set64(S0, c.ld(stack));
     c.set32(SP, stack.wrapping_add(32));
-    c.jump = Some(0x0011_cdc0);
+    c.jump = ps2_rt::OptAddr::Some(0x0011_cdc0);
 }
 
 /// `FUN_0011d370` @ 0x0011d370..0x0011d420 — prepares a 1120-byte frame,
@@ -516,7 +516,7 @@ pub fn double_call_and_skip(c: &mut Ctx) {
     call(c, 0x0010_7b78);
     c.set64(RA, c.ld(stack));
     c.set32(SP, stack.wrapping_add(16));
-    c.jump = Some(0x0010_aee0);
+    c.jump = ps2_rt::OptAddr::Some(0x0010_aee0);
 }
 
 /// `FUN_0010d380` @ 0x0010d380..0x0010d3a4 — calls `FUN_0010d0a0` with
@@ -611,7 +611,7 @@ pub fn skip_if_nibble_clamp(c: &mut Ctx) {
     c.set32(V0, 15);
     if nibble != 0 && nibble != 15 {
         c.set32(A0, pointer.wrapping_add(16));
-        c.jump = Some(0x0011_bab8);
+        c.jump = ps2_rt::OptAddr::Some(0x0011_bab8);
     } else {
         return_value(c);
     }

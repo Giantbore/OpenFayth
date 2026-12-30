@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage: build_apk.sh <libmain.so> <out.apk>
 #        build_apk.sh --shell <out.apk>
-# Packages the Android shell around a compiled game library (aarch64, exporting SDL_main). With --shell: without any game and
-# unsigned, for OpenFayth Setup, which adds the library built on the player's computer and signs.
+# Packages the Android shell around the engine (aarch64, exporting SDL_main) and libgame_code.so, taken from the same folder.
+# With --shell: without either and unsigned, for OpenFayth Setup, which adds both and signs.
 # See env.sh for the variables to set. The APK holds code built from your disc: keep it to yourself.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
@@ -19,6 +19,8 @@ GAME="$1"
 OUT="$2"
 if [ "$GAME" != --shell ]; then
 [ -f "$GAME" ] || fail "no such library: $GAME"
+CODE="$(dirname "$GAME")/libgame_code.so"
+[ -f "$CODE" ] || fail "no such library: $CODE"
 "$NDK_BIN/llvm-readelf" -h "$GAME" | grep AArch64 >/dev/null || fail "$GAME is not an aarch64 ELF library"
 "$NDK_BIN/llvm-nm" -D --defined-only "$GAME" | grep ' T SDL_main$' >/dev/null || fail "$GAME does not export SDL_main"
 "$NDK_BIN/llvm-readelf" -lW "$GAME" | awk '$1=="LOAD" && $NF!="0x4000" && $NF!="0x10000" {bad=1} END {exit bad}' \
@@ -70,6 +72,7 @@ mkdir -p "$WORK/pkg/assets/licenses"
     cat "$SDL_SRC/LICENSE.txt"
 } > "$WORK/pkg/assets/licenses/NOTICE.txt"
 [ "$GAME" = --shell ] || "$NDK_BIN/llvm-strip" --strip-unneeded -o "$WORK/pkg/lib/arm64-v8a/libmain.so" "$GAME"
+[ "$GAME" = --shell ] || "$NDK_BIN/llvm-strip" --strip-unneeded -o "$WORK/pkg/lib/arm64-v8a/libgame_code.so" "$CODE"
 
 python3 -I "$HERE/zip_align.py" pack "$WORK/base.apk" "$WORK/pkg" "$WORK/aligned.apk"
 

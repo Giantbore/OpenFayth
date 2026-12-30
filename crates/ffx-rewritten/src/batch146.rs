@@ -96,7 +96,7 @@ pub fn process_image_current(c: &mut Ctx) {
     c.set32(A0, image);
     c.set32(A1, 0);
     c.set32(A2, 0);
-    c.jump = Some(FN_PROCESS_IMAGE);
+    c.jump = ps2_rt::OptAddr::Some(FN_PROCESS_IMAGE);
 }
 
 /// `FUN_00173ab8` @ 0x00173ab8..0x00173ad0 — reads a word of the camera table.
@@ -128,7 +128,7 @@ pub fn script_124c68(c: &mut Ctx) {
 /// - Origin: script event handling (d2).
 pub fn chain_scripts_14e700(c: &mut Ctx) {
     call(c, FN_SCRIPT_143330);
-    c.jump = Some(FN_SCRIPT_14C550);
+    c.jump = ps2_rt::OptAddr::Some(FN_SCRIPT_14C550);
 }
 
 /// `FUN_002984f8` @ 0x002984f8..0x00298514 — script 0x00298438 with a1 = 1.
@@ -178,7 +178,7 @@ pub fn active_output_160698(c: &mut Ctx) {
     // `lui v0,0x0059` is executed even when the return is direct.
     c.set32(V0, 0x0059_0000);
     if c.lb(FLAG_SCRIPT_ACTIVE) != 0 && c.lb(SCRIPT_STATE) as i32 >= 0 {
-        c.jump = Some(FN_OUTPUT_160698);
+        c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_160698);
     } else {
         return_value(c);
     }
@@ -196,7 +196,7 @@ pub fn active_output_198f38(c: &mut Ctx) {
         let word_value = c.lw(pointer);
         c.set32(V0, word_value);
         if word_value != 0 {
-            c.jump = Some(FN_OUTPUT_198F38);
+            c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_198F38);
             return;
         }
     }
@@ -214,7 +214,7 @@ pub fn active_output_198f60(c: &mut Ctx) {
         let word_value = c.lw(pointer);
         c.set32(V0, word_value);
         if word_value != 0 {
-            c.jump = Some(FN_OUTPUT_198F60);
+            c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_198F60);
             return;
         }
     }
@@ -233,7 +233,7 @@ pub fn prepare_script_1ccb80(c: &mut Ctx) {
     c.set32(A0, CONTEXT_3172F0);
     c.set32(A1, 0x2148);
     call(c, FN_SCRIPT_1CCB80);
-    c.jump = Some(FN_OUTPUT_1CEC98);
+    c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_1CEC98);
 }
 
 /// `FUN_001dfce8` @ 0x001dfce8..0x001dfd1c — chains three state routines.
@@ -250,7 +250,7 @@ pub fn chain_states_2d62e8_2d8518(c: &mut Ctx) {
     c.set64(A0, state_value);
     call(c, FN_STATE_2D8518);
     c.set64(A0, state_value);
-    c.jump = Some(FN_STATE_2D8560);
+    c.jump = ps2_rt::OptAddr::Some(FN_STATE_2D8560);
 }
 
 /// `FUN_001044d8` @ 0x001044d8..0x00104518 — countdown and exit.
@@ -270,7 +270,7 @@ pub fn count_a_countdown_and_output(c: &mut Ctx) {
         c.ww(REMAINING_DELAY_57DA94, new_value);
         c.set32(V0, new_value); // `addiu v0,v0,-1` (delay slot of the `beq`)
         if new_value == 0 {
-            c.jump = Some(FN_OUTPUT_104358);
+            c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_104358);
             return;
         }
     } else {
@@ -290,9 +290,9 @@ pub fn chosen_output_per_state_script(c: &mut Ctx) {
     c.set32(V0, 1);
     let state_value = c.lb(BASE_STATES_78D8C8.wrapping_add(13));
     if state_value == 0 {
-        c.jump = Some(FN_OUTPUT_161DA0);
+        c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_161DA0);
     } else if state_value == 1 {
-        c.jump = Some(FN_OUTPUT_161040);
+        c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_161040);
     } else {
         return_value(c);
     }
@@ -361,7 +361,7 @@ pub fn prepare_five_arguments(c: &mut Ctx) {
     call(c, 0x0011_e100);
     c.set32(A0, c.lw(0x0030_7f40));
     c.set32(A1, c.lw(0x0030_7f44));
-    c.jump = Some(0x0011_e100);
+    c.jump = ps2_rt::OptAddr::Some(0x0011_e100);
 }
 
 /// `FUN_00147e68` @ 0x00147e68..0x00147edc — reads the gamepad six times.

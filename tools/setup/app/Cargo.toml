@@ -1,6 +1,6 @@
 [package]
 name = "openfayth-setup"
-version = "1.2.5"
+version = "1.3.0"
 edition = "2021"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
@@ -13,6 +13,8 @@ description = "One program that turns the player's own Final Fantasy X disc imag
 [dependencies]
 openfayth-generator = { path = "../generator" }
 openfayth-disc-converter = { path = "../../disc-converter" }
+# The interface version between the engine and the game code library.
+game-abi = { path = "../../../crates/game-abi" }
 eframe = { version = "=0.38.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 rfd = "=0.18.0"
 sys-locale = "=0.3.2"

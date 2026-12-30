@@ -161,7 +161,7 @@ impl Slots {
 
 /// Everything the game displays in 2D: follows the pictures already sent to the engine.
 #[derive(Default)]
-struct Tracking2 { before_value: Slots, after: Slots, shapes: Option<(u64, Option<usize>)>, menus: TexturesMenu, module_sorts: spells::TrackingTextures, map_copies: u32, plan_sphere_grid: Option<u64>, film: TrackingFilm, /** Map with painted scenery: it only exists in 4:3. */ painted: Option<u32>, /** The last scene fits in a wide picture. */ wide_value: bool, /** Displayed speed and its picture slot. */ speed: (String, Option<usize>), /** Hint of the logos: VBL of the first logo, picture slot, width and kind (keyboard only) of its picture. */ hint: (Option<u32>, Option<usize>, f32, Option<bool>), /** Newer version: picture slot and width of its message. */ update: Option<(usize, f32)> }
+struct Tracking2 { before_value: Slots, after: Slots, shapes: Option<(u64, Option<usize>)>, menus: TexturesMenu, module_sorts: spells::TrackingTextures, map_copies: u32, plan_sphere_grid: Option<u64>, film: TrackingFilm, /** Map with painted scenery: it only exists in 4:3. */ painted: Option<u32>, /** The last scene fits in a wide picture. */ wide_value: bool, /** Displayed speed and its picture slot. */ speed: (String, Option<usize>), /** Hint of the logos: VBL of the first logo, picture slot, width and kind (keyboard only) of its picture. */ hint: (Option<u32>, Option<usize>, f32, Option<bool>), /** Update: message, picture slot and width. */ update: Option<(String, usize, f32)> }
 
 impl Tracking2 {
     /// Spherier open: its state, and a copy of the memory when its geometry has to be built.
@@ -259,20 +259,18 @@ impl Tracking2 {
             blend_value: interface::BlendInterface::Alpha, slice_value: interface::FULL_SCREEN, sharp_edges: false, depth_value: (0.0, false), fixed: false }
     }
 
-    /// Title screen: a newer version exists.
+    /// Title screen: a newer version exists, or an update did not work.
     fn update(&mut self, file: &mut File2d) -> Option<ElementInterface> {
-        let version = crate::update::newer()?;
+        let text = crate::self_update::notice()?;
         if front_screen() != Some(Front::Title) { return None; }
-        let (atlas, width) = match self.update {
-            Some(u) => u,
-            None => {
-                let image = settings::image_update(version);
-                let u = (self.after.reserve(), image.width_value as f32 * 0.302);
-                file.images.push((u.0, image));
-                self.update = Some(u);
-                u
-            }
-        };
+        if self.update.as_ref().is_none_or(|u| u.0 != text) {
+            let atlas = match &self.update { Some(u) => u.1, None => self.after.reserve() };
+            let image = settings::image_notice(&text);
+            let width = image.width_value as f32 * 0.302;
+            file.images.push((atlas, image));
+            self.update = Some((text, atlas, width));
+        }
+        let (atlas, width) = self.update.as_ref().map(|u| (u.1, u.2))?;
         let (g, d, y, b) = (256.0 - width / 2.0, 256.0 + width / 2.0, 4.0, 23.6);
         Some(ElementInterface { atlas, corners: [[g, y], [d, y], [g, b], [d, b]], uv: [0.0, 0.0, 1.0, 1.0], colors: [[128, 128, 128, 64]; 4],
             blend_value: interface::BlendInterface::Alpha, slice_value: interface::FULL_SCREEN, sharp_edges: false, depth_value: (0.0, false), fixed: false })
@@ -524,6 +522,9 @@ impl Thread {
     }
 
     /// Pictures sent to the screen since the start; smooth pictures, the in-betweens count.
+    /// Drawings shown since the start.
+    pub fn drawn(&self) -> u64 { self.progress.shown_item.load(Ordering::Relaxed) }
+
     pub fn images(&self) -> u64 {
         if settings::choice().pace_smooth() != 0 || trial_smooth().is_some() { return self.progress.shown_item.load(Ordering::Relaxed); }
         ffx_rewritten::engine_hooks::images_count().saturating_sub(self.progress.skipped.load(Ordering::Relaxed) as u64)
@@ -1193,6 +1194,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         // The blurs mix the previous picture: only kept while one of them is active.
         // Only the game's own pictures are kept: an in-between one mixes with the game picture before it.
         if d.between {} else if blur || blur_spells || previous_mist { filters.remember(&engine_value, final_value); } else { filters.previous_forget(); }
+        post.sides_from = d.menu.is_some().then(|| final_value.view_value.clone());
         let final_value = if let Some(image) = &d.menu {
             let k = choice.lines_value.max(720);
             if menu_layer.as_ref().is_some_and(|c| [c.1.width_value, c.1.height_value] != settings::size_value(choice.wide_value, k)) { menu_layer = None; }
@@ -1252,7 +1254,9 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         // About every 20 s: enough to judge the speed of the engine in the user's log.
         if images % 500 == 0 { eprintln!("ENGINE frames={images} skipped={} cpu_per_frame={:.2}ms", progress.skipped.load(Ordering::Relaxed), cpu.as_secs_f64() * 1e3 / images as f64); }
         if let Some(f) = d.ppm {
+            filters.sides_from = post.sides_from.take();
             write_screen(&engine_value, &mut filters, final_value, post.widen, f);
+            filters.sides_from = None;
         }
         // Whole frozen scene: photo of the fade that may follow.
         if put_back.is_some() && freeze.is_some_and(|f| f[1] >= 128) { filters.capture(&engine_value, final_value); }

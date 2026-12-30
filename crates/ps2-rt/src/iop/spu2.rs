@@ -147,8 +147,8 @@ impl Voice {
     }
 
     fn key_on(&mut self, ram: &[u8]) {
+        // The loop address written before the note is kept, as on the console.
         self.nax = self.ssa;
-        self.loop_start = self.ssa;
         self.vag = VagState::default();
         self.counter = 0;
         self.last = 0;

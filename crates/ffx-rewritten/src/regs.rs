@@ -27,7 +27,7 @@ use ps2_rt::Ctx;
 /// Return to the caller (`jr ra`).
 #[inline]
 pub fn return_value(c: &mut Ctx) {
-    c.jump = Some(c.u32(RA));
+    c.jump = ps2_rt::OptAddr::Some(c.u32(RA));
 }
 
 /// Return with a 32-bit value in v0 (sign-extended like `addu`/`lw`).

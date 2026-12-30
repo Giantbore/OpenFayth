@@ -22,3 +22,4 @@ jobs:
         run: |
           python3 tools/generate.py --stub
           cargo check --locked --manifest-path game/Cargo.toml
+          cargo check --locked --manifest-path game/generated/Cargo.toml

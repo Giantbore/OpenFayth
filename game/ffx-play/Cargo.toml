@@ -34,7 +34,10 @@ wgpu = { version = "24", default-features = false, features = ["wgsl"] }
 libloading = "0.8"
 # Optional background of the launcher page.
 png = "0.18"
+# The archive of an update.
+flate2 = "1"
 # Text: embedded fonts.
 fontdue = "0.9"
-# Game code, produced by tools/generate.py.
-ffx-dispatch = { path = "../generated/ffx-dispatch" }
+# Dispatch loop of the engine; the game code is loaded at run time (`game_code.rs`).
+ffx-dispatch = { path = "../../crates/dispatch" }
+game-abi = { path = "../../crates/game-abi" }

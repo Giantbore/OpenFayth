@@ -6,6 +6,11 @@
 //! MIPS instruction becomes a method call or a direct arithmetic operation
 //! on the registers.
 
+pub mod abi_ops;
+mod forward;
+pub use game_abi::{hilo32, ps2_fadd, ps2_fdiv, ps2_fmul, ps2_frsqrt, ps2_fsqrt, ps2_fsub, ps2_from_double, ps2_to_double, OptAddr, PS2_FLOAT_MAX};
+#[cfg(test)]
+use game_abi::fspecial;
 pub mod gs;
 pub mod guard;
 pub mod anglefix;
@@ -923,12 +928,6 @@ pub const SYSCALL_TABLE: u32 = 0x8001_1f80;
 /// Default end of the heap when the game gives no usable limit.
 pub const DEFAULT_HEAP_END: u32 = 0x01f0_0000;
 
-/// Largest float representable on the EE (exponent 255 = 2^128, not
-/// the IEEE infinity).
-pub const PS2_FLOAT_MAX: u32 = 0x7fff_ffff;
-const PS2_FLOAT_EXP: u32 = 0x7f80_0000;
-const PS2_FLOAT_SIGN: u32 = 0x8000_0000;
-
 /// True for the EE SIF syscalls (0x76..0x7C and their negative variants)
 /// and CreateSema (0x40), logged to diagnose the boot.
 fn is_sif_syscall(n: u32) -> bool {
@@ -938,177 +937,7 @@ fn is_sif_syscall(n: u32) -> bool {
     )
 }
 
-/// True if the value cannot be handled by a host `f32`: exponent
-/// 255, or exponent 0 with a non-zero mantissa.
-#[inline(always)]
-fn fspecial(x: f32) -> bool {
-    let t = x.to_bits() & 0x7fff_ffff;
-    t != 0 && t.wrapping_sub(0x0080_0000) >= 0x7f00_0000
-}
 
-/// True if the exponent is between 1 and 254. Simpler than `!fspecial`: +1 on the exponent brings 0 and 255 to 1 and 0,
-/// a single mask rejects them. Also refuses zero, which `ps2_f*_reste` handles.
-#[inline(always)]
-fn ordinary(x: f32) -> bool {
-    x.to_bits().wrapping_add(0x0080_0000) & 0x7f00_0000 != 0
-}
-
-/// Converts a PS2 pattern to `f64` by interpreting exponent 255 as
-/// exponent 128 (the PS2 has neither infinity nor NaN).
-pub fn ps2_to_double(x: f32) -> f64 {
-    let b = x.to_bits();
-    let exp = b & PS2_FLOAT_EXP;
-    if exp == 0 {
-        // PS2 zero, including the pseudo-denormals.
-        f64::from_bits((b & PS2_FLOAT_SIGN) as u64)
-    } else if exp == PS2_FLOAT_EXP {
-        f64::from(f32::from_bits(b.wrapping_sub(0x0080_0000))) * 2.0
-    } else {
-        x as f64
-    }
-}
-
-/// Converts a host `f64` to the PS2 format, with saturation.
-pub fn ps2_from_double(d: f64) -> f32 {
-    let magnitude = d.abs();
-    let sign = if d.is_sign_negative() { PS2_FLOAT_SIGN } else { 0 };
-    if magnitude >= f64::from_bits(0x4800_0000_0000_0000) {
-        // 2^129
-        f32::from_bits(sign | PS2_FLOAT_MAX)
-    } else if magnitude < f64::from_bits(0x3810_0000_0000_0000) {
-        // 2^-126: anything smaller becomes zero on the EE.
-        f32::from_bits(sign)
-    } else if magnitude >= f64::from_bits(0x47f0_0000_0000_0000) {
-        // 2^128: go through a lower exponent then set it back to 255.
-        let b = (d * 0.5) as f32;
-        if b.to_bits() & PS2_FLOAT_EXP == PS2_FLOAT_EXP {
-            f32::from_bits(sign | PS2_FLOAT_MAX)
-        } else {
-            f32::from_bits(b.to_bits().wrapping_add(0x0080_0000))
-        }
-    } else {
-        d as f32
-    }
-}
-
-// ---------------------------------------------------------------------------
-// EE / VU0 floating-point operations.
-//
-// Scale format: the top is then INLINE, with the single `special` test
-// on the hot path; the `f64` computation (exponent 255, denormals) goes into a
-// `#[cold]` function. The operations are called millions of times per
-// frame from the recompiled code (one function call per `add.s`, measured:
-// 6.5 % + 4.6 % of the main thread in non-inlined `ps2_fmul`/`ps2_fadd`).
-// ---------------------------------------------------------------------------
-
-#[inline]
-pub fn ps2_fadd(a: f32, b: f32) -> f32 {
-    let r = a + b;
-    if ordinary(a) && ordinary(b) && ordinary(r) {
-        return r;
-    }
-    ps2_fadd_rest(a, b)
-}
-
-/// A zero, a denormal or exponent 255: exact test (a zero stays with the host computation).
-#[inline(never)]
-fn ps2_fadd_rest(a: f32, b: f32) -> f32 {
-    let r = a + b;
-    if !(fspecial(a) | fspecial(b) | fspecial(r)) {
-        return r;
-    }
-    ps2_fadd_slow(a, b)
-}
-
-#[cold]
-#[inline(never)]
-fn ps2_fadd_slow(a: f32, b: f32) -> f32 {
-    ps2_from_double(ps2_to_double(a) + ps2_to_double(b))
-}
-
-#[inline]
-pub fn ps2_fsub(a: f32, b: f32) -> f32 {
-    let r = a - b;
-    if ordinary(a) && ordinary(b) && ordinary(r) {
-        return r;
-    }
-    ps2_fsub_rest(a, b)
-}
-
-/// A zero, a denormal or exponent 255: exact test (a zero stays with the host computation).
-#[inline(never)]
-fn ps2_fsub_rest(a: f32, b: f32) -> f32 {
-    let r = a - b;
-    if !(fspecial(a) | fspecial(b) | fspecial(r)) {
-        return r;
-    }
-    ps2_fsub_slow(a, b)
-}
-
-#[cold]
-#[inline(never)]
-fn ps2_fsub_slow(a: f32, b: f32) -> f32 {
-    ps2_from_double(ps2_to_double(a) - ps2_to_double(b))
-}
-
-#[inline]
-pub fn ps2_fmul(a: f32, b: f32) -> f32 {
-    let r = a * b;
-    if ordinary(a) && ordinary(b) && ordinary(r) {
-        return r;
-    }
-    ps2_fmul_rest(a, b)
-}
-
-/// A zero, a denormal or exponent 255: exact test (a zero stays with the host computation).
-#[inline(never)]
-fn ps2_fmul_rest(a: f32, b: f32) -> f32 {
-    let r = a * b;
-    if !(fspecial(a) | fspecial(b) | fspecial(r)) {
-        return r;
-    }
-    ps2_fmul_slow(a, b)
-}
-
-#[cold]
-#[inline(never)]
-fn ps2_fmul_slow(a: f32, b: f32) -> f32 {
-    ps2_from_double(ps2_to_double(a) * ps2_to_double(b))
-}
-
-pub fn ps2_fdiv(a: f32, b: f32) -> f32 {
-    let ua = a.to_bits();
-    let ub = b.to_bits();
-    if ub & PS2_FLOAT_EXP == 0 {
-        return f32::from_bits(((ua ^ ub) & PS2_FLOAT_SIGN) | PS2_FLOAT_MAX);
-    }
-    let r = a / b;
-    if !(fspecial(a) | fspecial(b) | fspecial(r)) {
-        return r;
-    }
-    ps2_fdiv_slow(a, b)
-}
-
-#[cold]
-#[inline(never)]
-fn ps2_fdiv_slow(a: f32, b: f32) -> f32 {
-    ps2_from_double(ps2_to_double(a) / ps2_to_double(b))
-}
-
-pub fn ps2_fsqrt(a: f32) -> f32 {
-    if a.to_bits() & PS2_FLOAT_EXP == 0 {
-        return 0.0;
-    }
-    ps2_from_double(ps2_to_double(a).abs().sqrt())
-}
-
-pub fn ps2_frsqrt(a: f32, b: f32) -> f32 {
-    if b.to_bits() & PS2_FLOAT_EXP == 0 {
-        return f32::from_bits((a.to_bits() & PS2_FLOAT_SIGN) | PS2_FLOAT_MAX);
-    }
-    let root = ps2_from_double(ps2_to_double(b).abs().sqrt());
-    ps2_from_double(ps2_to_double(a) / ps2_to_double(root))
-}
 
 /// Instruction bound per VU1 microcode execution (safeguard against loops).
 pub(crate) const VU1_MAX_STEPS: u64 = 1_000_000;
@@ -1128,36 +957,33 @@ pub struct CallResolved {
     pub address_value: u32,
     /// Native version (`ffx-rewritten`) rather than translated.
     pub native: bool,
-    pub f: fn(&mut Ctx),
+    pub f: Body,
+}
+
+/// What runs at an address: a function of the engine (native rewrite, interpreter) or of the game code library.
+#[derive(Clone, Copy)]
+pub enum Body {
+    Native(fn(&mut Ctx)),
+    Game(game_abi::GameFn),
+}
+
+impl Body {
+    #[inline(always)]
+    pub fn run(self, c: &mut Ctx) {
+        match self {
+            Body::Native(f) => f(c),
+            // The pointer keeps the provenance of the whole context: the callbacks rely on it.
+            Body::Game(f) => f(unsafe { &mut *(c as *mut Ctx as *mut game_abi::Ctx) }),
+        }
+    }
 }
 
 #[derive(Clone)]
+#[repr(C)]
 pub struct Ctx {
-    /// 128-bit general registers (the 32/64-bit operations sign-extend).
-    pub gpr: [u128; 32],
-    /// 128-bit HI/LO registers (shared between scalar and MMI).
-    pub hi: u128,
-    pub lo: u128,
-    /// HI1/LO1 bank used by the MMI `*1` instructions.
-    pub hi1: u128,
-    pub lo1: u128,
-    /// FPU: 32 registers of 32 bits (IEEE-754 patterns).
-    pub fpr: [u32; 32],
-    pub fcr31: u32,
-    pub pc: u32,
-    /// Entry PC imposed by the dispatcher: makes it possible to resume a
-    /// function in the middle of its body (secondary entry points of the
-    /// game's coroutines, which restore a saved `ra`).
-    pub entry_pc: Option<u32>,
-    /// Pending inter-function control transfer (`jr ra`, jump or
-    /// call outside the function). Consumed by the root loop of
-    /// `dispatch::call`.
-    pub jump: Option<u32>,
-    pub ram: Vec<u8>,
-    /// Bound of the memory fast path (`MEM_FAST_LIM`, or 0 when a memory probe
-    /// is active: the accesses then go through the slow paths,
-    /// which contain the zone tests, the watchpoints and the traces).
-    pub mem_fast_lim: u32,
+    /// State shared with the game code (registers, memory, VU0, block budget). MUST stay the first field of a
+    /// `repr(C)` structure: the callbacks of [`abi_ops::OPS`] get this context back from a pointer to it.
+    pub abi: game_abi::Ctx,
     /// FFX_OPT_VU=0: back to the macro VU0 decoder by character strings
     /// (`vu::exec_text`) instead of the full decoding (`vu::exec`). Serves as a
     /// witness for a side-by-side comparison in game; by default the fast path is active.
@@ -1178,21 +1004,6 @@ pub struct Ctx {
     pub vif1_fifo_words: u64,
     /// EE hardware registers (see `Ctx::io_write`).
     pub io: crate::iomap::IoMap,
-    /// VU0 macro: vector/integer registers, accumulator, Q and flags.
-    pub vi: [u16; 16],
-    pub vf: [[f32; 4]; 32],
-    pub acc: [f32; 4],
-    pub q: f32,
-    pub vu_i: f32,
-    /// `SA` register of the R5900 (MTSAB/MTSAH), used by QFSRV.
-    pub sa: u32,
-    pub vu_status: u32,
-    pub vu_mac: u32,
-    pub vu_clip: u32,
-    /// R register of the VU0 (pseudo-random generator, float [1,2)).
-    pub vu_r: u32,
-    /// COP0 minimal (Index, Random, EntryLo...).
-    pub cop0: [u32; 32],
     pub calls: u64,
     pub syscalls: u64,
     /// Distribution of the syscall numbers (register `v1` at the moment of the call).
@@ -1211,10 +1022,6 @@ pub struct Ctx {
     /// are reused. Threads and flags keep `next_sema`.
     pub sema_lowest: bool,
     pub sema_ids_in_use: std::collections::BTreeSet<i32>,
-    /// Number of instructions still allowed (`u64::MAX` = unlimited).
-    /// Allows running recompiled code without staying blocked on a
-    /// hardware wait loop.
-    pub steps_left: u64,
     /// FFX_HIST=1 (or an active PC probe): feeds `pc_hist`. Otherwise we
     /// save a hash per block, the first cost item of a run.
     pub hist_on: bool,
@@ -1311,11 +1118,6 @@ pub struct Ctx {
     pub watch_addr: Option<u32>,
     /// Size of the observed window (`FFX_WATCH_LEN`, bytes, default 8). Not saved.
     pub watch_len: u32,
-    /// A CD read (`sceCdRead`, client NCMD 0x567590, rpc 1) was
-    /// accepted by the IOP; the end of the DMA must deliver the CD callback and
-    /// release the n-command semaphore, as the `_CdCallbackLoop` thread
-    /// would do (deferred).
-    pub cd_read_done: bool,
     /// `sceCdPause` accepted, callback (code 7) to deliver at the next VBlank. On the console the pause ends after
     /// the call; delivered at once, it erases the "read finished" state that `Native_b004_MovieClose_Poll` reads back
     /// just after, and closing a cutscene waits for its 601-pass safety (25 s white screen).
@@ -1369,18 +1171,7 @@ pub struct Ctx {
     /// `FFX_EE_FAST`: scratchpad access (0x70000000..0x70003FFF) without going through
     /// the zone tests of the `*_lent` functions (see `spr_fast_idx`).
     pub ee_fast: bool,
-    /// True when `tick` has nothing else to do than decrement the budget and
-    /// store the pc: no per-block hook is armed. Maintained by
-    /// `maj_tick_fast`.
-    pub tick_fast: bool,
     pub vblank_blocks: u64,
-    /// VBlank safety net for resume (0 = inactive): after loading a state without a
-    /// VBlank period, a VBlank is forced if `vbl_guard` blocks run without
-    /// any VBlank (inactivity or period) having taken place. Replaces the old fixed
-    /// period of 20000 blocks, which cut the frames into about 20 VBlanks.
-    pub vbl_guard: u64,
-    /// Blocks executed since the last VBlank (`vbl_guard` safety net).
-    pub vbl_guard_blocks: u64,
     pub vblank_frames: u64,
     /// Addresses whose first arrival is signalled (FFX_PC_WATCH=0x..,0x..).
     pub pc_watch: Vec<u32>,
@@ -1423,6 +1214,21 @@ pub struct Ctx {
     /// Privileged GS registers (0x12000000-0x12001FFF) written by the game
     /// (PMODE, DISPFB, DISPLAY, BGCOLOR...), key = address aligned on 8.
     pub gs_priv: std::collections::HashMap<u32, u64>,
+}
+
+impl std::ops::Deref for Ctx {
+    type Target = game_abi::Ctx;
+    #[inline(always)]
+    fn deref(&self) -> &game_abi::Ctx {
+        &self.abi
+    }
+}
+
+impl std::ops::DerefMut for Ctx {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut game_abi::Ctx {
+        &mut self.abi
+    }
 }
 
 impl Default for Ctx {
@@ -1574,50 +1380,32 @@ impl Ctx {
         crate::angletrace::init();
         // Trace of the last write of f21 (FFX_F21_TRACE=1 only).
         crate::f21trace::init();
+        let mut abi = game_abi::Ctx::new(&abi_ops::OPS, vec![0u8; RAM_SIZE + 0x4000]);
+        // VF0 is wired to (0,0,0,1): it is never written (vu.rs, lqc2, qmtc2).
+        abi.mem_fast_lim = if std::env::var_os("FFX_RAMWATCH").is_some()
+            || std::env::var_os("FFX_WATCH").is_some()
+            || std::env::var_os("FFX_TRACE").is_some()
+            || std::env::var_os("FFX_TRACE_FROM_PC").is_some()
+            || std::env::var("FFX_OPT_MEM").map(|v| v == "0").unwrap_or(false)
+        {
+            0
+        } else {
+            MEM_FAST_LIM
+        };
+        abi.vf = {
+            let mut vf = [[0.0; 4]; 32];
+            vf[0] = [0.0, 0.0, 0.0, 1.0];
+            vf
+        };
+        abi.vu_r = 0x3f80_0000;
         let mut c = Ctx {
-            gpr: [0; 32],
-            hi: 0,
-            lo: 0,
-            hi1: 0,
-            lo1: 0,
-            fpr: [0; 32],
-            fcr31: 0,
-            pc: 0,
-            entry_pc: None,
-            jump: None,
-            ram: vec![0u8; RAM_SIZE + 0x4000],
-            mem_fast_lim: if std::env::var_os("FFX_RAMWATCH").is_some()
-                || std::env::var_os("FFX_WATCH").is_some()
-                || std::env::var_os("FFX_TRACE").is_some()
-                || std::env::var_os("FFX_TRACE_FROM_PC").is_some()
-                || std::env::var("FFX_OPT_MEM").map(|v| v == "0").unwrap_or(false)
-            {
-                0
-            } else {
-                MEM_FAST_LIM
-            },
+            abi,
             opt_vu: std::env::var("FFX_OPT_VU").map(|v| v != "0").unwrap_or(true),
             spr_sep: std::env::var("FFX_SPR_SEP").map(|v| v == "1").unwrap_or(false),
             spr_dma: std::env::var("FFX_SPR_DMA").map(|v| v == "1").unwrap_or(false),
             vif1_fifo_on: std::env::var("FFX_VIF1_FIFO").map(|v| v == "1").unwrap_or(false),
             vif1_fifo_words: 0,
             io: Default::default(),
-            vi: [0; 16],
-            // VF0 is wired to (0,0,0,1): it is never written (vu.rs, lqc2, qmtc2).
-            vf: {
-                let mut vf = [[0.0; 4]; 32];
-                vf[0] = [0.0, 0.0, 0.0, 1.0];
-                vf
-            },
-            acc: [0.0; 4],
-            q: 0.0,
-            vu_i: 0.0,
-            sa: 0,
-            vu_status: 0,
-            vu_mac: 0,
-            vu_clip: 0,
-            vu_r: 0x3f80_0000,
-            cop0: [0; 32],
             calls: 0,
             syscalls: 0,
             syscall_counts: Default::default(),
@@ -1630,7 +1418,6 @@ impl Ctx {
             semas: crate::fxhash::FxHashMap::default(),
             sema_lowest: std::env::var("FFX_SEMA_LOWEST").map(|v| v == "1").unwrap_or(false),
             sema_ids_in_use: std::collections::BTreeSet::new(),
-            steps_left: u64::MAX,
             ee_stats_pc_prec: 0,
             ee_stats_len_prec: 0,
             ee_stats_category: crate::ee_stats::CAT_RECOMP,
@@ -1643,7 +1430,7 @@ impl Ctx {
             trace: false,
             call_fn: None,
             native_calls: 0,
-            dispatch_cache: Box::new([CallResolved { address_value: u32::MAX, native: false, f: |_| {} }; CACHE_CALLS]),
+            dispatch_cache: Box::new([CallResolved { address_value: u32::MAX, native: false, f: Body::Native(|_| {}) }; CACHE_CALLS]),
             threads: crate::fxhash::FxHashMap::default(),
             pending_threads: std::collections::VecDeque::new(),
             slice_entry_sp: None,
@@ -1673,7 +1460,6 @@ impl Ctx {
                 .ok()
                 .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
                 .unwrap_or(8),
-            cd_read_done: false,
             cd_pause_finished: false,
             cd_vbl_deliver: std::env::var("FFX_CD_VBL").map(|v| v == "1").unwrap_or(false),
             iso: None,
@@ -1690,8 +1476,6 @@ impl Ctx {
             intc_handlers: [None; 16],
             vblank_period: std::env::var("FFX_VBLANK_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             vblank_blocks: 0,
-            vbl_guard: 0,
-            vbl_guard_blocks: 0,
             vblank_frames: 0,
             sema_wait_counts: Default::default(),
             sema_signal_counts: Default::default(),
@@ -1720,7 +1504,6 @@ impl Ctx {
                 || std::env::var_os("FFX_TRACE").is_some()
                 || std::env::var_os("FFX_TRACE_FROM_PC").is_some()
                 || std::env::var("FFX_OPT_MEM").map(|v| v == "0").unwrap_or(false)),
-            tick_fast: false,
         };
         c.maj_tick_fast();
         c
@@ -1734,6 +1517,7 @@ impl Ctx {
     #[inline]
     pub fn maj_tick_fast(&mut self) {
         self.tick_fast = self.opt_tick
+            && !crate::ee_stats::active_value()
             && !crate::prof::on()
             && !self.hist_on
             && !self.trace
@@ -1745,60 +1529,6 @@ impl Ctx {
             && (self.vbl_guard == 0 || crate::oee_on())
             && !self.vif_stream
             && !*envflag::PC_PROBES;
-    }
-
-    // --------------------------------------------------------------- registers
-
-    #[inline]
-    pub fn u32(&self, r: usize) -> u32 {
-        self.gpr[r & 31] as u32
-    }
-
-    #[inline]
-    pub fn i32(&self, r: usize) -> i32 {
-        self.u32(r) as i32
-    }
-
-    #[inline]
-    pub fn u64(&self, r: usize) -> u64 {
-        self.gpr[r & 31] as u64
-    }
-
-    #[inline]
-    pub fn i64(&self, r: usize) -> i64 {
-        self.u64(r) as i64
-    }
-
-    #[inline]
-    pub fn vec(&self, r: usize) -> u128 {
-        self.gpr[r & 31]
-    }
-
-    /// Writes a 32-bit result, sign-extended to 128 bits.
-    #[inline]
-    pub fn set32(&mut self, r: usize, v: u32) {
-        if r != 0 {
-            // R5900: LW/ADDU/... write SD[0] (sign-extended to 64 bits), UD[1] unchanged (PCSX2 R5900OpcodeImpl.cpp).
-            let top_value = self.gpr[r] & 0xffff_ffff_ffff_ffff_0000_0000_0000_0000;
-            self.gpr[r] = top_value | (v as i32 as i64 as u64 as u128);
-        }
-    }
-
-    /// Writes a 64-bit result, sign-extended to 128 bits.
-    #[inline]
-    pub fn set64(&mut self, r: usize, v: u64) {
-        if r != 0 {
-            // PCSX2 R5900OpcodeImpl.cpp:365 (DADDU): UD[0] only, UD[1] kept.
-            let top_value = self.gpr[r] & 0xffff_ffff_ffff_ffff_0000_0000_0000_0000;
-            self.gpr[r] = top_value | (v as u128);
-        }
-    }
-
-    #[inline]
-    pub fn set128(&mut self, r: usize, v: u128) {
-        if r != 0 {
-            self.gpr[r] = v;
-        }
     }
 
     // ---------------------------------------------------------------- memory
@@ -2779,13 +2509,6 @@ impl Ctx {
         None
     }
 
-    #[inline]
-    pub fn rb(&self, a: u32) -> u8 {
-        if a < self.mem_fast_lim {
-            return self.ram[a as usize];
-        }
-        self.rb_slow(a)
-    }
 
     #[inline(never)]
     pub fn rb_slow(&self, a: u32) -> u8 {
@@ -2932,17 +2655,6 @@ impl Ctx {
         }
     }
 
-    #[inline]
-    pub fn wb(&mut self, a: u32, v: u8) {
-        #[cfg(feature = "probes")]
-        {
-        }
-        if a < self.mem_fast_lim {
-            self.ram[a as usize] = v;
-            return;
-        }
-        self.wb_slow(a, v)
-    }
 
     #[inline(never)]
     pub fn wb_slow(&mut self, a: u32, v: u8) {
@@ -2964,14 +2676,6 @@ impl Ctx {
         self.ram[i] = v;
     }
 
-    pub fn rh(&self, a: u32) -> u16 {
-        if a < self.mem_fast_lim {
-            let i = a as usize;
-            let s = &self.ram[i..i + 2];
-            return u16::from_le_bytes([s[0], s[1]]);
-        }
-        self.rh_slow(a)
-    }
 
     #[inline(never)]
     pub fn rh_slow(&self, a: u32) -> u16 {
@@ -3004,14 +2708,6 @@ impl Ctx {
         u16::from_le_bytes(self.ram_rd::<2>(i))
     }
 
-    pub fn wh(&mut self, a: u32, v: u16) {
-        if a < self.mem_fast_lim {
-            let i = a as usize;
-            self.ram[i..i + 2].copy_from_slice(&v.to_le_bytes());
-            return;
-        }
-        self.wh_slow(a, v)
-    }
 
     #[inline(never)]
     pub fn wh_slow(&mut self, a: u32, v: u16) {
@@ -3037,32 +2733,6 @@ impl Ctx {
         self.ram_wr(i, &v.to_le_bytes());
     }
 
-    /// Guest memory accesses: fast path.
-    ///
-    /// Any address strictly below `mem_fast_lim` is RDRAM
-    /// (0x00000000..0x01FFFFFF): a single comparison, then direct access to the array,
-    /// without zone test (I/O, GS registers, scratchpad) nor probe. Everything
-    /// else goes through `*_lent`, which keeps exactly the old behavior.
-    /// `mem_fast_lim` is 0 as soon as a memory probe is requested (FFX_TRACE,
-    /// FFX_WATCH, FFX_RAMWATCH, FFX_TRACE_FROM_PC) or if FFX_OPT_MEM=0.
-    pub fn rw(&self, a: u32) -> u32 {
-        let v = if a < self.mem_fast_lim {
-            let i = a as usize;
-            let s = &self.ram[i..i + 4];
-            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
-        } else {
-            self.rw_slow(a)
-        };
-        // emit_p1: FFX_GUARD probe only with the `probes` feature
-        // (outside the hot path in release).
-        #[cfg(feature = "probes")]
-        {
-            if crate::guard::active_value() {
-                crate::guard::note_read(a, v);
-            }
-        }
-        v
-    }
 
     #[inline(never)]
     pub fn rw_slow(&self, a: u32) -> u32 {
@@ -3170,21 +2840,6 @@ impl Ctx {
         }
     }
 
-    pub fn ww(&mut self, a: u32, v: u32) {
-        // emit_p1: probes angletrace/renderwriters behind the probe switch.
-        #[cfg(feature = "probes")]
-        {
-            if crate::angletrace::active_value() {
-                crate::angletrace::note_write(self, a, v);
-            }
-        }
-        if a < self.mem_fast_lim {
-            let i = a as usize;
-            self.ram[i..i + 4].copy_from_slice(&v.to_le_bytes());
-            return;
-        }
-        self.ww_slow(a, v)
-    }
 
     #[inline(never)]
     pub fn ww_slow(&mut self, a: u32, v: u32) {
@@ -3222,14 +2877,6 @@ impl Ctx {
         self.ram_wr(i, &v.to_le_bytes());
     }
 
-    pub fn rd(&self, a: u32) -> u64 {
-        if a < self.mem_fast_lim {
-            let i = a as usize;
-            let s = &self.ram[i..i + 8];
-            return u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]);
-        }
-        self.rd_slow(a)
-    }
 
     #[inline(never)]
     pub fn rd_slow(&self, a: u32) -> u64 {
@@ -3249,17 +2896,6 @@ impl Ctx {
         u64::from_le_bytes(self.ram_rd::<8>(self.idx(a)))
     }
 
-    pub fn wd(&mut self, a: u32, v: u64) {
-        #[cfg(feature = "probes")]
-        {
-        }
-        if a < self.mem_fast_lim {
-            let i = a as usize;
-            self.ram[i..i + 8].copy_from_slice(&v.to_le_bytes());
-            return;
-        }
-        self.wd_slow(a, v)
-    }
 
     #[inline(never)]
     pub fn wd_slow(&mut self, a: u32, v: u64) {
@@ -3284,18 +2920,6 @@ impl Ctx {
         self.ram_wr(i, &v.to_le_bytes());
     }
 
-    /// 128-bit read. The R5900 ignores the 4 low bits of the address (LQ,
-    /// LQC2, SQ, SQC2 and DMA): the access is always aligned on 16 bytes.
-    #[inline]
-    pub fn rq(&self, a: u32) -> u128 {
-        let a = a & !0xF;
-        if a < self.mem_fast_lim {
-            let i = a as usize;
-            let s = &self.ram[i..i + 16];
-            return u128::from_le_bytes(<[u8; 16]>::try_from(s).unwrap());
-        }
-        self.rq_slow(a)
-    }
 
     /// Outside RDRAM (mostly the scratchpad). Apart: inline, its loops made `rq` too big to be inlined.
     /// `a` is already aligned on 16.
@@ -3346,19 +2970,6 @@ impl Ctx {
         Some(&self.ram[a as usize..end_value as usize])
     }
 
-    /// 128-bit write, aligned on 16 bytes like `rq`.
-    pub fn wq(&mut self, a: u32, v: u128) {
-        let a = a & !0xF;
-        #[cfg(feature = "probes")]
-        {
-        }
-        if a < self.mem_fast_lim {
-            let i = a as usize;
-            self.ram[i..i + 16].copy_from_slice(&v.to_le_bytes());
-            return;
-        }
-        self.wq_slow(a, v)
-    }
 
     /// Outside RDRAM (mostly the scratchpad) or memory probe active; `a` is already aligned on 16.
     #[inline(never)]
@@ -3385,579 +2996,6 @@ impl Ctx {
         }
     }
 
-    // Sign/zero-extended loads. `#[inline(always)]`: the recompiled code
-    // calls `c.ld/c.lw/...` at each load (32 908 `c.ld` in the
-    // fns_*); the body must disappear, not cost a call.
-    #[inline(always)]
-    pub fn lb(&self, a: u32) -> u32 {
-        self.rb(a) as i8 as i32 as u32
-    }
-    #[inline(always)]
-    pub fn lbu(&self, a: u32) -> u32 {
-        self.rb(a) as u32
-    }
-    #[inline(always)]
-    pub fn lh(&self, a: u32) -> u32 {
-        self.rh(a) as i16 as i32 as u32
-    }
-    #[inline(always)]
-    pub fn lhu(&self, a: u32) -> u32 {
-        self.rh(a) as u32
-    }
-    #[inline(always)]
-    pub fn lw(&self, a: u32) -> u32 {
-        self.rw(a)
-    }
-    #[inline(always)]
-    pub fn lwu(&self, a: u32) -> u64 {
-        self.rw(a) as u64
-    }
-    #[inline(always)]
-    pub fn ld(&self, a: u32) -> u64 {
-        self.rd(a)
-    }
-
-    /// LDL (little-endian): loads the bytes of `aligned` up to `a` into
-    /// the high-order bytes of `rt`; the low-order bytes of `rt`
-    /// are kept.
-    pub fn ldl(&self, a: u32, rt: u64) -> u64 {
-        let off = (a & 7) as u32;
-        let d = self.rd(a & !7);
-        let shift = 8 * (7 - off);
-        if shift == 0 {
-            d
-        } else {
-            (d << shift) | (rt & ((1u64 << shift) - 1))
-        }
-    }
-
-    /// LDR (little-endian): loads the bytes from `a` up to the end of the
-    /// aligned doubleword into the low-order bytes of `rt`; the high-order bytes
-    /// of `rt` are kept.
-    pub fn ldr(&self, a: u32, rt: u64) -> u64 {
-        let off = (a & 7) as u32;
-        let d = self.rd(a & !7);
-        let shift = 8 * off;
-        if shift == 0 {
-            d
-        } else {
-            (d >> shift) | (rt & !((1u64 << (64 - shift)) - 1))
-        }
-    }
-
-    /// SDL (little-endian): writes the high-order bytes of `v` from
-    /// `aligned` up to `a` (inverse of LDL).
-    pub fn sdl(&mut self, a: u32, v: u64) {
-        let off = (a & 7) as u32;
-        let aligned = a & !7;
-        for i in 0..=off {
-            self.wb(aligned + i, (v >> (8 * (7 - off + i))) as u8);
-        }
-    }
-
-    /// SDR (little-endian): writes the low-order bytes of `v` from `a`
-    /// up to the end of the aligned doubleword (inverse of LDR).
-    pub fn sdr(&mut self, a: u32, v: u64) {
-        let off = (a & 7) as u32;
-        for i in 0..(8 - off) {
-            self.wb(a + i, (v >> (8 * i)) as u8);
-        }
-    }
-
-    /// LWL: completes the high-order bytes of `rt` with the word containing
-    /// `a` (little-endian image). The result is sign-extended to 32 bits.
-    pub fn lwl(&self, a: u32, rt: u32) -> u32 {
-        let aligned = a & !3;
-        let off = a & 3;
-        let mem = self.rw(aligned);
-        let shift = (3 - off) << 3;
-        let keep = if shift == 0 { 0 } else { (1u32 << shift) - 1 };
-        (rt & keep) | (mem << shift)
-    }
-
-    /// LWR: completes the low-order bytes of `rt`.
-    pub fn lwr(&self, a: u32, rt: u64) -> u64 {
-        let aligned = a & !3;
-        let off = a & 3;
-        let mem = self.rw(aligned);
-        let shift = off << 3;
-        let keep = if off == 0 {
-            0
-        } else {
-            u32::MAX << ((4 - off) << 3)
-        };
-        let merged = (rt as u32 & keep) | (mem >> shift);
-        if off == 0 {
-            merged as i32 as i64 as u64
-        } else {
-            (rt & 0xffff_ffff_0000_0000) | merged as u64
-        }
-    }
-
-    /// SWL: writes the left part of `v` into the word containing `a`.
-    pub fn swl(&mut self, a: u32, v: u64) {
-        let aligned = a & !3;
-        let off = a & 3;
-        let shift = (3 - off) << 3;
-        let mask = u32::MAX >> shift;
-        let old = self.rw(aligned);
-        let val = v as u32;
-        self.ww(aligned, (old & !mask) | ((val >> shift) & mask));
-    }
-
-    /// SWR: writes the right part of `v` into the word containing `a`.
-    pub fn swr(&mut self, a: u32, v: u64) {
-        let aligned = a & !3;
-        let off = a & 3;
-        let shift = off << 3;
-        let mask = u32::MAX << shift;
-        let old = self.rw(aligned);
-        let val = v as u32;
-        self.ww(aligned, (old & !mask) | ((val << shift) & mask));
-    }
-
-    // -------------------------------------------------------------------- FPU
-
-    #[inline]
-    pub fn f(&self, i: usize) -> f32 {
-        f32::from_bits(self.fpr[i & 31])
-    }
-
-    #[inline]
-    pub fn set_f(&mut self, i: usize, v: f32) {
-        self.fpr[i & 31] = v.to_bits();
-        // Probe read only by `tick` under `probes`: without it, a call per FPU write for nothing.
-        #[cfg(feature = "probes")]
-        crate::f21trace::note_write_value(self, i, v.to_bits());
-    }
-
-    #[inline]
-    pub fn fbits(&self, i: usize) -> u32 {
-        self.fpr[i & 31]
-    }
-
-    #[inline]
-    pub fn set_fbits(&mut self, i: usize, v: u32) {
-        self.fpr[i & 31] = v;
-        #[cfg(feature = "probes")]
-        crate::f21trace::note_write_value(self, i, v);
-    }
-
-    // `#[inline]`: the recompiled code calls `c.fadd_s/...` at each EE
-    // operation (105 `fmul_s`, 77 `fsub_s`, 73 `fadd_s` per fNN.rs file). Without the
-    // hint, the call stays inter-crate and the body of `ps2_fadd` (`fspecial` test
-    // + cold call) is not inlined. Measured (pvbench fpu): 4.4 -> 2.5 ns/op
-    // (x1.76) once the `f64` computation is moved into `*_lent`.
-    #[inline]
-    pub fn fadd_s(&mut self, fd: usize, fs: usize, ft: usize) {
-        let v = ps2_fadd(self.f(fs), self.f(ft));
-        self.set_f(fd, v);
-    }
-    #[inline]
-    pub fn fsub_s(&mut self, fd: usize, fs: usize, ft: usize) {
-        let v = ps2_fsub(self.f(fs), self.f(ft));
-        self.set_f(fd, v);
-    }
-    #[inline]
-    pub fn fmul_s(&mut self, fd: usize, fs: usize, ft: usize) {
-        let v = ps2_fmul(self.f(fs), self.f(ft));
-        self.set_f(fd, v);
-    }
-    #[inline]
-    pub fn fdiv_s(&mut self, fd: usize, fs: usize, ft: usize) {
-        let v = ps2_fdiv(self.f(fs), self.f(ft));
-        self.set_f(fd, v);
-    }
-    pub fn fsqrt_s(&mut self, fd: usize, ft: usize) {
-        let v = ps2_fsqrt(self.f(ft));
-        self.set_f(fd, v);
-    }
-    pub fn frsqrt_s(&mut self, fd: usize, fs: usize, ft: usize) {
-        let v = ps2_frsqrt(self.f(fs), self.f(ft));
-        self.set_f(fd, v);
-    }
-    #[inline]
-    pub fn fabs_s(&mut self, fd: usize, fs: usize) {
-        let v = self.f(fs).abs();
-        self.set_f(fd, v);
-    }
-    #[inline]
-    pub fn fmov_s(&mut self, fd: usize, fs: usize) {
-        let v = self.f(fs);
-        self.set_f(fd, v);
-    }
-    #[inline]
-    pub fn fneg_s(&mut self, fd: usize, fs: usize) {
-        let v = -self.f(fs);
-        self.set_f(fd, v);
-    }
-    #[inline]
-    pub fn fmax_s(&mut self, fd: usize, fs: usize, ft: usize) {
-        let (a, b) = (self.f(fs), self.f(ft));
-        self.set_f(fd, if a > b { a } else { b });
-    }
-    #[inline]
-    pub fn fmin_s(&mut self, fd: usize, fs: usize, ft: usize) {
-        let (a, b) = (self.f(fs), self.f(ft));
-        self.set_f(fd, if a < b { a } else { b });
-    }
-
-    /// Pure R5900 comparison (without host NaN/Infinity), on the bit patterns.
-    /// Inputs: `op` funct 0x30..0x3F, `a_bits`/`b_bits` PS2 patterns.
-    /// Output: result of the condition. Origin: PCSX2 FPU.cpp C_cond_S,
-    /// with `fpuDouble` which treats exponent 255 as an ordinary exponent.
-    pub fn ps2_fcmp_bits(op: u8, a_bits: u32, b_bits: u32) -> bool {
-        let a = ps2_to_double(f32::from_bits(a_bits));
-        let b = ps2_to_double(f32::from_bits(b_bits));
-        let lt = a < b;
-        let eq = a == b;
-        let le = a <= b;
-        match op & 0x3f {
-            0x30 | 0x38 => false,
-            0x31 | 0x39 => false, // no "unordered" ordering on the R5900
-            0x32 | 0x3a => eq,
-            0x33 | 0x3b => eq,
-            0x34 => lt,
-            0x35 => lt,
-            0x36 => le,
-            0x37 => le,
-            0x3c => lt,
-            0x3d => !lt,
-            0x3e => le,
-            0x3f => !le,
-            _ => false,
-        }
-    }
-
-    /// FPU comparison (funct 0x30..0x3F), updates the condition bit CC
-    /// (bit 23) of FCR31 and returns the result.
-    #[inline]
-    pub fn fcmp_s(&mut self, op: u8, fs: usize, ft: usize) -> bool {
-        // Ordinary values: the host comparison is exact (no NaN, -0 == 0).
-        let (a, b) = (self.f(fs), self.f(ft));
-        if !(fspecial(a) | fspecial(b)) {
-            let r = match op & 0x3f {
-                0x32 | 0x33 | 0x3a | 0x3b => a == b,
-                0x34 | 0x35 | 0x3c => a < b,
-                0x36 | 0x37 | 0x3e => a <= b,
-                0x3d => !(a < b),
-                0x3f => !(a <= b),
-                _ => false,
-            };
-            self.fcr31 = self.fcr31 & !(1 << 23) | (r as u32) << 23;
-            return r;
-        }
-        self.fcmp_s_slow(op, fs, ft)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn fcmp_s_slow(&mut self, op: u8, fs: usize, ft: usize) -> bool {
-        // The R5900 has neither NaN nor Infinity: a pattern 0x7fffffff (exponent 255)
-        // is a FINITE value. Seen as a host f32 it is a NaN, and an ordered
-        // comparison with 8.0 becomes false: the game then skips the
-        // bounding of f21. FFX_PS2_CMP=1 compares the real PS2 values.
-        static PS2_CMP: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var("FFX_PS2_CMP").map(|v| v != "0").unwrap_or(true));
-        let (lt, eq, le, unordered) = if *PS2_CMP {
-            let bits_a = self.fbits(fs);
-            let bits_b = self.fbits(ft);
-            (
-                Self::ps2_fcmp_bits(0x34, bits_a, bits_b),
-                Self::ps2_fcmp_bits(0x32, bits_a, bits_b),
-                Self::ps2_fcmp_bits(0x36, bits_a, bits_b),
-                false,
-            )
-        } else {
-            let a = self.f(fs);
-            let b = self.f(ft);
-            (
-                a < b,
-                a == b,
-                a <= b,
-                a.is_nan() || b.is_nan(),
-            )
-        };
-        let r = match op & 0x3f {
-            0x30 | 0x38 => false,              // F, SF
-            0x31 | 0x39 => unordered,          // ONE, NGLE
-            0x32 | 0x3a => eq,                 // EQ, SEQ
-            0x33 | 0x3b => unordered || eq,     // UEQ, NGL
-            0x34 => !unordered && lt,          // OLT
-            0x35 => unordered || lt,           // ULT
-            0x36 => !unordered && le,          // OLE
-            0x37 => unordered || le,           // ULE
-            0x3c => lt,                        // LT
-            0x3d => unordered || !lt,          // NGE
-            0x3e => le,                        // LE
-            0x3f => unordered || !le,          // NGT
-            _ => false,
-        };
-        if r {
-            self.fcr31 |= 1 << 23;
-        } else {
-            self.fcr31 &= !(1 << 23);
-        }
-        r
-    }
-
-    /// `CVT.W.S`: the integer result is stored in the bits of the FP register.
-    pub fn fcvt_w_s(&mut self, fd: usize, fs: usize, mode: u8) {
-        // Common case (truncation, |v| <= 2^30): direct conversion, without environment variable nor call to `truncf`.
-        if mode == 0x0d && self.fbits(fs) & 0x7fff_ffff <= 0x4e80_0000 {
-            self.set_fbits(fd, self.f(fs) as i32 as u32);
-            return;
-        }
-        // PCSX2 FPU.cpp CVT_W: the saturation depends on the SIGN BIT of the PS2
-        // pattern, not on the host's `is_nan()` (0xffffffff must give INT_MIN).
-        static PS2_CMP: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var("FFX_PS2_CMP").map(|v| v != "0").unwrap_or(true));
-        if *PS2_CMP && self.fbits(fs) & 0x7fff_ffff > 0x4e80_0000 {
-            let negative_value = self.fbits(fs) & 0x8000_0000 != 0;
-            self.set_fbits(fd, if negative_value { 0x8000_0000 } else { 0x7fff_ffff });
-            return;
-        }
-        let v = self.f(fs);
-        let r = match mode {
-            0x0c => v.round_ties_even(),
-            0x0d => v.trunc(),
-            0x0e => v.ceil(),
-            0x0f => v.floor(),
-            _ => v.trunc(),
-        };
-        let i = if r.is_nan() || r >= i32::MAX as f32 {
-            i32::MAX
-        } else if r <= i32::MIN as f32 {
-            i32::MIN
-        } else {
-            r as i32
-        };
-        self.set_fbits(fd, i as u32);
-    }
-
-    /// `CVT.S.W`: 32-bit integer (raw pattern) to float.
-    #[inline]
-    pub fn fcvt_s_w(&mut self, fd: usize, fs: usize) {
-        let i = self.fbits(fs) as i32;
-        self.set_f(fd, i as f32);
-    }
-
-    // ------------------------------------------------------------- scalar
-
-    // R5900 semantics (see PCSX2 R5900OpcodeImpl): MULT/MULTU/DIV/DIVU and
-    // MADD/MADDU operate on 32 bits; LO and HI each receive a 32-bit half of the
-    // result, sign-extended to 64 bits. MULT/MULTU/MADD/MADDU additionally write
-    // LO into rd (three-operand form specific to the R5900,
-    // e.g. `mult v1, s6, v0` in FUN_00171ad0).
-
-    #[inline]
-    fn set_hilo(&mut self, v: u64) {
-        let (hi, lo) = hilo32(v);
-        self.hi = hi;
-        self.lo = lo;
-    }
-
-    #[inline]
-    fn acc32(&self) -> u64 {
-        ((self.hi as u32 as u64) << 32) | (self.lo as u32 as u64)
-    }
-
-    #[inline]
-    pub fn mult(&mut self, rd: usize, a: u32, b: u32) {
-        let p = (a as i32 as i64).wrapping_mul(b as i32 as i64) as u64;
-        self.set_hilo(p);
-        self.set64(rd, self.lo as u64);
-    }
-
-    pub fn multu(&mut self, rd: usize, a: u32, b: u32) {
-        let p = (a as u64) * (b as u64);
-        self.set_hilo(p);
-        self.set64(rd, self.lo as u64);
-    }
-
-    pub fn div(&mut self, a: i32, b: i32) {
-        if b == 0 {
-            self.lo = if a >= 0 { u64::MAX as u128 } else { 1 };
-            self.hi = a as i64 as u64 as u128;
-        } else {
-            self.lo = a.wrapping_div(b) as i64 as u64 as u128;
-            self.hi = a.wrapping_rem(b) as i64 as u64 as u128;
-        }
-    }
-
-    pub fn divu(&mut self, a: u32, b: u32) {
-        if b == 0 {
-            self.lo = u64::MAX as u128;
-            self.hi = a as i32 as i64 as u64 as u128;
-        } else {
-            self.lo = (a / b) as i32 as i64 as u64 as u128;
-            self.hi = (a % b) as i32 as i64 as u64 as u128;
-        }
-    }
-
-    pub fn madd(&mut self, rd: usize, a: u32, b: u32) {
-        let p = (a as i32 as i64).wrapping_mul(b as i32 as i64) as u64;
-        let v = self.acc32().wrapping_add(p);
-        self.set_hilo(v);
-        self.set64(rd, self.lo as u64);
-    }
-
-    pub fn maddu(&mut self, rd: usize, a: u32, b: u32) {
-        let p = (a as u64) * (b as u64);
-        let v = self.acc32().wrapping_add(p);
-        self.set_hilo(v);
-        self.set64(rd, self.lo as u64);
-    }
-
-    pub fn msub(&mut self, rd: usize, a: u32, b: u32) {
-        let p = (a as i32 as i64).wrapping_mul(b as i32 as i64) as u64;
-        let v = self.acc32().wrapping_sub(p);
-        self.set_hilo(v);
-        self.set64(rd, self.lo as u64);
-    }
-
-    pub fn msubu(&mut self, rd: usize, a: u32, b: u32) {
-        let p = (a as u64) * (b as u64);
-        let v = self.acc32().wrapping_sub(p);
-        self.set_hilo(v);
-        self.set64(rd, self.lo as u64);
-    }
-
-    // ------------------------------------------------------------------ COP0
-
-    pub fn mfc0(&mut self, rt: usize, rd: usize) {
-        let v = self.cop0[rd & 31];
-        self.set32(rt, v);
-    }
-
-    pub fn mtc0(&mut self, rt: usize, rd: usize) {
-        self.cop0[rd & 31] = self.u32(rt);
-    }
-
-    pub fn eret(&mut self) -> u32 {
-        // EPC is the COP0 register 14.
-        self.cop0[14]
-    }
-
-    // ------------------------------------------------------------------- VU0
-
-    pub fn vi_read(&self, i: usize) -> u32 {
-        if i < 16 {
-            self.vi[i] as u32
-        } else {
-            match i {
-                16 => self.vu_status,
-                17 => self.vu_mac,
-                18 => self.vu_clip,
-                20 => 0, // R
-                21 => self.vu_i.to_bits(),
-                22 => self.q.to_bits(),
-                _ => 0,
-            }
-        }
-    }
-
-    pub fn vi_write(&mut self, i: usize, v: u32) {
-        if i < 16 {
-            if i != 0 {
-                self.vi[i] = v as u16;
-            }
-        } else if i == 16 {
-            self.vu_status = v;
-        } else if i == 17 {
-            self.vu_mac = v;
-        } else if i == 18 {
-            self.vu_clip = v;
-        } else if i == 21 {
-            self.vu_i = f32::from_bits(v);
-        } else if i == 22 {
-            self.q = f32::from_bits(v);
-        }
-    }
-
-    pub fn set_vf_bits(&mut self, i: usize, v: u128) {
-        if i == 0 {
-            return; // VF0 is read-only
-        }
-        let b = v.to_le_bytes();
-        for k in 0..4 {
-            self.vf[i][k] = f32::from_bits(u32::from_le_bytes([
-                b[4 * k],
-                b[4 * k + 1],
-                b[4 * k + 2],
-                b[4 * k + 3],
-            ]));
-        }
-    }
-
-    /// Reads a VF as 128 bits (QMFC2, SQC2). VF0 returns the constant (0,0,0,1).
-    pub fn vf_bits(&self, i: usize) -> u128 {
-        if (i & 31) == 0 {
-            return 0x3f80_0000_0000_0000_0000_0000_0000_0000;
-        }
-        let mut b = [0u8; 16];
-        for k in 0..4 {
-            let x = self.vf[i][k].to_bits().to_le_bytes();
-            b[4 * k..4 * k + 4].copy_from_slice(&x);
-        }
-        u128::from_le_bytes(b)
-    }
-
-    /// A single 16-byte copy: written in two halves, the VF would block the vector read that follows.
-    pub fn lqc2(&mut self, i: usize, addr: u32) {
-        let a = addr & !0xF;
-        if a < self.mem_fast_lim && i != 0 {
-            let d = a as usize;
-            let o = <&[u8; 16]>::try_from(&self.ram[d..d + 16]).unwrap();
-            vu::simd::V::de_bytes(o).range(&mut self.vf[i]);
-            return;
-        }
-        self.set_vf_bits(i, self.rq(addr));
-    }
-
-    pub fn sqc2(&mut self, i: usize, addr: u32) {
-        // The writer probe (feature `probes`) is in `wq`.
-        #[cfg(not(feature = "probes"))]
-        {
-            let a = addr & !0xF;
-            if a < self.mem_fast_lim && i != 0 {
-                let d = a as usize;
-                let o = <&mut [u8; 16]>::try_from(&mut self.ram[d..d + 16]).unwrap();
-                vu::simd::V::de(self.vf[i]).range_bytes(o);
-                return;
-            }
-        }
-        self.wq(addr, self.vf_bits(i));
-    }
-
-    pub fn lwc2(&mut self, i: usize, addr: u32) {
-        let v = self.rw(addr);
-        if i != 0 {
-            self.vf[i][0] = f32::from_bits(v);
-        }
-    }
-
-    pub fn swc2(&mut self, i: usize, addr: u32) {
-        self.ww(addr, self.vf[i][0].to_bits());
-    }
-
-    pub fn lwc1(&mut self, i: usize, addr: u32) {
-        self.fpr[i] = self.rw(addr);
-    }
-
-    pub fn swc1(&mut self, i: usize, addr: u32) {
-        self.ww(addr, self.fpr[i]);
-    }
-
-    pub fn ldc1(&mut self, i: usize, addr: u32) {
-        self.fpr[i] = self.rw(addr);
-        self.fpr[(i + 1) & 31] = self.rw(addr.wrapping_add(4));
-    }
-
-    pub fn sdc1(&mut self, i: usize, addr: u32) {
-        self.ww(addr, self.fpr[i]);
-        self.ww(addr.wrapping_add(4), self.fpr[(i + 1) & 31]);
-    }
 
     pub fn vu_macro(&mut self, word: u32) {
         // Temporary FFX_VOPROBE probe: intermediate states BEFORE/AFTER
@@ -6313,9 +5351,6 @@ impl Ctx {
         }
     }
 
-    pub fn vu_cond(&self) -> bool {
-        self.vu_status & 1 != 0
-    }
 
     /// FFX_EE5: PCs that have an effect in `tick_body` when a CD read is
     /// pending (`cd_read_done`): delivery of the read end at 0x163710
@@ -6386,7 +5421,7 @@ impl Ctx {
         // readable code convention. Without the variable: one boolean read.
         // (Never in `tick_slow`, so as not to recount the replayed `tick_front`.)
         if crate::ee_stats::active_value() {
-            crate::ee_stats::note_tick(&self.ram, pc, &mut self.ee_stats_pc_prec, &mut self.ee_stats_len_prec, self.ee_stats_category);
+            crate::ee_stats::note_tick(&self.abi.ram, pc, &mut self.ee_stats_pc_prec, &mut self.ee_stats_len_prec, self.ee_stats_category);
             crate::ee_stats::balance_time(&mut self.ee_stats_last_ns, self.ee_stats_category);
         }
         if self.tick_fast {
@@ -6415,37 +5450,6 @@ impl Ctx {
         self.tick_slow(pc)
     }
 
-    /// "Boundaries" variant emitted by ps2-emit (point 2): a single tick
-    /// at function entries, backward-arc targets and preemption PCs.
-    /// `n` is the number of basic blocks crossed since the previous tick
-    /// (their counter is emitted by the generator), which keeps the
-    /// `steps_left` budget consumption exactly at one block per tick.
-    #[inline(always)]
-    pub fn tick_front(&mut self, pc: u32, n: u32) -> bool {
-        self.pc = pc;
-        // FFX_EE_STATS: loads the `n` blocks of the budget (same semantics as
-        // `steps_left` below) and their decoded instructions. Without the
-        // variable: a boolean read at the fronts only.
-        if crate::ee_stats::active_value() {
-            crate::ee_stats::note_front(&self.ram, pc, n, &mut self.ee_stats_pc_prec, &mut self.ee_stats_len_prec, self.ee_stats_category);
-            crate::ee_stats::balance_time(&mut self.ee_stats_last_ns, self.ee_stats_category);
-        }
-        // Slow path (simulated VBlank, spread VIF1, trace, HLE): the n
-        // passages per block are replayed, so all the functional effects are the same.
-        if !self.tick_fast || pc == 0x002d_f8f0 || pc == 0x002d_ded8 || self.pc_special_cd(pc)
-            || self.steps_left < n as u64
-            || (self.vbl_guard > 0 && self.vbl_guard_blocks + n as u64 >= self.vbl_guard)
-        {
-            // FFX_EE7: a single out-of-line (cold) call instead of two `tick_slow` loops
-            // copied into each of the ~11 400 function bodies.
-            return self.tick_front_slow(pc, n);
-        }
-        if self.vbl_guard > 0 {
-            self.vbl_guard_blocks += n as u64;
-        }
-        self.steps_left -= n as u64;
-        true
-    }
 
     /// Slow path of `tick_front`: replays the `n` passages per block via
     /// `tick_slow` (all functional effects: VBlank, HLE, CD, end of
@@ -6457,6 +5461,12 @@ impl Ctx {
     #[cold]
     #[inline(never)]
     fn tick_front_slow(&mut self, pc: u32, n: u32) -> bool {
+        // The counters of the fast path are taken here: with them armed, every front comes through.
+        if crate::ee_stats::active_value() {
+            let a = &self.abi;
+            crate::ee_stats::note_front(&a.ram, pc, n, &mut self.ee_stats_pc_prec, &mut self.ee_stats_len_prec, self.ee_stats_category);
+            crate::ee_stats::balance_time(&mut self.ee_stats_last_ns, self.ee_stats_category);
+        }
         for _ in 0..n {
             if !self.tick_slow(pc) {
                 return false;
@@ -7477,14 +6487,6 @@ mod tests {
     }
 }
 
-/// Splits a 64-bit result into (HI, LO) like the R5900: each 32-bit half
-/// is sign-extended to 64 bits.
-#[inline]
-pub(crate) fn hilo32(v: u64) -> (u128, u128) {
-    let lo = v as u32 as i32 as i64 as u64 as u128;
-    let hi = (v >> 32) as u32 as i32 as i64 as u64 as u128;
-    (hi, lo)
-}
 
 /// State written by the console's pad driver (padman) into the game's zone: two copies of 128 bytes,
 /// that the driver fills in turn (frame number at 88, the first copy one frame ahead).

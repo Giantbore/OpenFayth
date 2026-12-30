@@ -8,13 +8,15 @@ license.workspace = true
 # Diagnostic probes (guard, angletrace, f21trace, rendercopies).
 # Not in the release build; enabled with `cargo test --features probes`.
 default = []
-probes = []
+probes = ["game-abi/probes"]
 # FFX_EE_STATS counters. Off by default: no cost in dispatch::call / tick /
 # tick_front. Enable with --features ee_stats.
 ee_stats = []
 
 [dependencies]
 r5900 = { path = "../r5900" }
+# The part of the context shared with the game code library.
+game-abi = { path = "../game-abi" }
 # Reads the disc image, whole or split.
 ffx-assets = { path = "../ffx-assets" }
 # Native sound player (FFX_NATIVE_SOUND=1).

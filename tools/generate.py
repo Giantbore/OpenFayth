@@ -7,8 +7,9 @@ The French, German, Italian and Spanish PAL discs are accepted: they all yield t
 
 Everything is written to game/generated/ (ignored by git):
   fns_00 .. fns_28   the game executable, translated function by function by crates/ps2-emit
-  ffx-dispatch       the table address -> function, the title module and the fallback interpreter
   modules_aot        the battle modules the game loads from the disc, translated by crates/gen-modules
+  game-code          the library the game program loads: address tables and the title module
+It is a Cargo workspace of its own, compiled apart from the game program.
 
 `--stub` writes empty crates with the same names instead, without any disc: enough for `cargo check`
 (this is what the continuous integration uses), but the resulting program cannot run the game.
@@ -30,7 +31,6 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-import interpreter_ops  # noqa: E402
 import overlays  # noqa: E402
 
 GEN = ROOT / "game" / "generated"
@@ -55,8 +55,8 @@ KNOWN = {
 
 SECTOR = 2048
 CHUNK = 400              # functions per crate
-CRATES = 29              # number of fns_NN crates (listed in game/Cargo.toml)
-MODULE_CRATES = 12       # number of modules_aot/aot_NN crates (listed in game/Cargo.toml)
+CRATES = 29              # number of fns_NN crates 
+MODULE_CRATES = 12       # number of modules_aot/aot_NN crates 
 # Return points of the game's task switcher, in the middle of functions.
 EXTRA_ENTRIES = ["0x171264", "0x17142c", "0x17124c"]
 FILE_TABLE_LSN = 280     # `cdrom.mdg`, the game's own file table
@@ -304,19 +304,29 @@ def manifest(name, deps):
 
 def write_fns(out, n, code):
     name = f"fns_{n:02d}"
-    write(out / name / "Cargo.toml", manifest(name, [("ps2-rt", "../../../crates/ps2-rt")]))
+    write(out / name / "Cargo.toml", manifest(name, [("game-abi", "../../../crates/game-abi")]))
     write(out / name / "src" / "lib.rs",
           f"//! Recompiled functions, blocks f{n:02d} (splitting, copy).\n//! Generated automatically: do not edit by hand.\n\n"
-          "#![allow(non_snake_case, non_camel_case_types, unused_mut, unused_assignments, unused_variables)]\n\n"
-          f"pub use ps2_rt::Ctx;\n\npub mod f{n:02d};\n")
-    write(out / name / "src" / f"f{n:02d}.rs", code)
+          "#![allow(unused_imports, non_snake_case, non_camel_case_types, unused_mut, unused_assignments, unused_variables)]\n\n"
+          f"pub use game_abi::Ctx;\n\npub mod f{n:02d};\n")
+    write(out / name / "src" / f"f{n:02d}.rs", library_code(code))
+
+
+def library_code(text):
+    """An emitted source for the game code library: C calling convention, only `game-abi` visible."""
+    text = re.sub(r"^use ps2_rt::Ctx;$", "use game_abi::{Ctx, OptAddr};", text, flags=re.M)
+    text = re.sub(r"^pub fn (\w+)\(c: &mut Ctx", r'pub extern "C-unwind" fn \1(c: &mut Ctx', text, flags=re.M)
+    text = re.sub(r"\bc\.(jump|entry_pc) = (Some\(|None\b)", r"c.\1 = OptAddr::\2", text)
+    if "ps2_rt" in text:
+        die("the translator wrote code that the game library cannot use (ps2_rt)")
+    return text
 
 
 def dispatch_functions(emitted):
     """Lines of the address table, plus the entries that only the interpreter can execute."""
     lines = re.findall(r"^    \(0x[0-9a-f]{8}, 0x[0-9a-f]{8}, crate::f\d+::\w+\),$", emitted, re.M)
-    lines = [re.sub(r"crate::f(\d+)::", r"fns_\1::f\1::", line) for line in lines]
-    rows = [(int(line[5:15], 16), int(line[17:27], 16), line) for line in lines]
+    rows = [(int(line[5:15], 16), int(line[17:27], 16),
+             re.sub(r"^    \((.*), (.*), crate::f(\d+)::(\w+)\),$", r"    e(\1, \2, Some(fns_\3::f\3::\4)),", line)) for line in lines]
     for text in (DATA / f"interpreted_entries_{SERIAL}.txt").read_text().splitlines():
         if not text or text.startswith("#"):
             continue
@@ -325,24 +335,49 @@ def dispatch_functions(emitted):
         if not before or not a < before[-1][1]:
             die(f"interpreted entry {text} is outside of the function map")
         end = before[-1][1]
-        rows.insert(len(before), (a, end, f"    (0x{a:08x}, 0x{end:08x}, crate::interpreted::execute_elf),"))
+        rows.insert(len(before), (a, end, f"    e(0x{a:08x}, 0x{end:08x}, None),"))
     return "\n".join(r[2] for r in rows)
 
 
-def write_dispatch(out, functions, title_table, title_code):
-    d = out / "ffx-dispatch"
-    crates = "../../../crates"
-    write(d / "Cargo.toml", manifest("ffx-dispatch", [
-        ("ffx-rewritten", f"{crates}/ffx-rewritten"), ("modules_aot", "../modules_aot/aot"), ("r5900", f"{crates}/r5900"),
-        ("ps2-rt", f"{crates}/ps2-rt")] + [(f"fns_{n:02d}", f"../fns_{n:02d}") for n in range(CRATES)]))
-    src = TEMPLATES / "ffx-dispatch" / "src"
-    for name in ("lib.rs", "interpreted.rs"):
-        write(d / "src" / name, (src / name).read_text(encoding="utf-8"))
-    text = (src / "dispatch.rs").read_text(encoding="utf-8")
-    write(d / "src" / "dispatch.rs", text.replace("//@FUNCS@", functions).replace("//@TITLE@", title_table))
-    write(d / "src" / "ovl_title.rs", title_code)
-    emitter = (ROOT / "crates/ps2-emit/src/lib.rs").read_text(encoding="utf-8")
-    write(d / "src" / "interpreted_ops.rs", interpreter_ops.build(emitter))
+def write_library(out, functions, title_table, title_code):
+    """The crate `game-code`, its workspace and its lock file (only local crates: nothing to download)."""
+    d = out / "game-code"
+    fns = [f"fns_{n:02d}" for n in range(CRATES)]
+    aot = [f"aot_{n:02d}" for n in range(MODULE_CRATES)]
+    write(d / "Cargo.toml", "# The game code library. Generated by tools/generate.py.\n"
+          f'[package]\nname = "game-code"\nversion = "0.1.0"\nedition = "2021"\n{LICENCE}\npublish = false\n\n'
+          '[lib]\nname = "game_code"\ncrate-type = ["cdylib"]\n\n[dependencies]\n'
+          'game-abi = { path = "../../../crates/game-abi" }\nmodules_aot = { path = "../modules_aot/aot" }\n'
+          + "".join(f'{n} = {{ path = "../{n}" }}\n' for n in fns))
+    src = TEMPLATES / "game-code" / "src"
+    write(d / "src" / "lib.rs", (src / "lib.rs").read_text(encoding="utf-8"))
+    tables = (src / "tables.rs").read_text(encoding="utf-8")
+    for mark, rows in (("//@FUNCS@\n", functions), ("//@TITLE@\n", title_table)):
+        tables = tables.replace(mark, rows + "\n" if rows else "")
+    write(d / "src" / "tables.rs", tables)
+    write(d / "src" / "title.rs", "#![allow(unused_imports)]\n" + library_code(title_code))
+    members = ["game-code"] + fns + ["modules_aot/aot"] + ["modules_aot/" + n for n in aot]
+    write(out / "Cargo.toml", "# Workspace of the game code library, built once on the player's computer. Generated by tools/generate.py.\n"
+          '[workspace]\nresolver = "2"\nmembers = [\n' + "".join(f'    "{m}",\n' for m in members) + "]\n\n"
+          '[profile.release]\nopt-level = 3\nlto = "thin"\ncodegen-units = 1\ndebug = 0\ndebug-assertions = false\n'
+          'overflow-checks = false\n\n# Faster to build, slower to run.\n[profile.quick]\ninherits = "release"\nlto = false\n'
+          "codegen-units = 16\nincremental = true\n")
+    write(out / "Cargo.lock", lock_file(fns))
+
+
+def lock_file(fns):
+    """The lock file of that workspace, as cargo writes it (packages in name order)."""
+    maot = [f"maot_{n:02d}" for n in range(MODULE_CRATES)]
+    packages = {n: ["game-abi"] for n in fns}
+    packages.update({n: ["game-abi", "maot_base"] for n in maot})
+    packages.update({"game-abi": [], "game-code": fns + ["game-abi", "modules_aot"], "maot_base": ["game-abi"],
+                     "modules_aot": maot + ["game-abi", "maot_base"]})
+    out = "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n"
+    for name, deps in sorted(packages.items()):
+        out += f'\n[[package]]\nname = "{name}"\nversion = "0.1.0"\n'
+        if deps:
+            out += "dependencies = [\n" + "".join(f' "{d}",\n' for d in sorted(deps)) + "]\n"
+    return out
 
 
 def module_elf(code):
@@ -410,21 +445,22 @@ def generate(args):
     (tmp / "title.elf").write_bytes(module_elf(title[:last]))
     run([emit, tmp / "title.elf", title_map, tmp / "title"], env, tmp / "title.log")
     title_code = "".join(p.read_text(encoding="utf-8") for p in sorted((tmp / "title" / "src").glob("f[0-9]*.rs")))
-    title_table = "\n".join(f"    ({a}, {b}, crate::ovl_title::{name})," for name, a, b, _ in rows)
-    write_dispatch(out, functions, title_table, title_code)
+    title_table = "\n".join(f"    e({a}, {b}, Some(crate::title::{name}))," for name, a, b, _ in rows)
+    write_library(out, functions, title_table, title_code)
 
     step("translating the battle modules")
     aot = out / "modules_aot"
     write(aot / "aot" / "src" / "lib.rs", (TEMPLATES / "modules_aot/src/lib.rs").read_text(encoding="utf-8"))
-    run([gen_modules, tmp / "modules.bin", out / "ffx-dispatch/src/interpreted_ops.rs", aot], env, tmp / "modules.log")
+    run([gen_modules, tmp / "modules.bin", ROOT / "crates/dispatch/src/interpreted_ops.rs", aot], env, tmp / "modules.log")
     if len(list(aot.glob("aot_[0-9]*"))) != MODULE_CRATES:
         die(f"{len(list(aot.glob('aot_[0-9]*')))} module crates generated, {MODULE_CRATES} expected")
 
     if not args.keep_temp:
         shutil.rmtree(tmp)
     finish(out, {"kind": "game", "serial": serial, "strict": args.strict, "modules": count})
-    print(f"\nDone in {time.time() - started:.0f} s. Now compile the game:\n"
-          "    cargo build --release --manifest-path game/Cargo.toml")
+    print(f"\nDone in {time.time() - started:.0f} s. Now compile the game and its code library:\n"
+          "    cargo build --release --manifest-path game/Cargo.toml\n"
+          "    cargo build --release --manifest-path game/generated/Cargo.toml")
 
 
 def stub():
@@ -433,14 +469,14 @@ def stub():
         shutil.rmtree(out)
     for n in range(CRATES):
         write_fns(out, n, "")
-    write_dispatch(out, "", "", "")
+    write_library(out, "", "", "")
     aot = out / "modules_aot"
     write(aot / "aot/src/lib.rs", (TEMPLATES / "modules_aot/src/lib.rs").read_text(encoding="utf-8"))
     crates = "../../../../crates"
     for n in range(MODULE_CRATES):
-        write(aot / f"aot_{n:02d}" / "Cargo.toml", manifest(f"maot_{n:02d}", [("ps2-rt", f"{crates}/ps2-rt"), ("maot_base", f"{crates}/maot_base")]))
+        write(aot / f"aot_{n:02d}" / "Cargo.toml", manifest(f"maot_{n:02d}", [("game-abi", f"{crates}/game-abi"), ("maot_base", f"{crates}/maot_base")]))
         write(aot / f"aot_{n:02d}" / "src/lib.rs", "")
-    write(aot / "aot/Cargo.toml", manifest("modules_aot", [("ps2-rt", f"{crates}/ps2-rt"), ("r5900", f"{crates}/r5900"), ("maot_base", f"{crates}/maot_base")]
+    write(aot / "aot/Cargo.toml", manifest("modules_aot", [("game-abi", f"{crates}/game-abi"), ("maot_base", f"{crates}/maot_base")]
           + [(f"maot_{n:02d}", f"../aot_{n:02d}") for n in range(MODULE_CRATES)]))
     write(aot / "aot/src/tables.rs", "pub static STENCILS: &[Stencil] = &[];\npub static WORDS: &[u8] = &[];\npub static REREAD: &[u16] = &[];\n"
           "pub static INPUTS: &[u32] = &[];\npub static MODULES: &[Module] = &[];\n")

@@ -205,49 +205,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "ffx-scenery"
-version = "0.1.0"
-dependencies = [
- "ffx-assets",
-]
-
-[[package]]
 name = "ffx-dispatch"
 version = "0.1.0"
 dependencies = [
  "ffx-rewritten",
- "fns_00",
- "fns_01",
- "fns_02",
- "fns_03",
- "fns_04",
- "fns_05",
- "fns_06",
- "fns_07",
- "fns_08",
- "fns_09",
- "fns_10",
- "fns_11",
- "fns_12",
- "fns_13",
- "fns_14",
- "fns_15",
- "fns_16",
- "fns_17",
- "fns_18",
- "fns_19",
- "fns_20",
- "fns_21",
- "fns_22",
- "fns_23",
- "fns_24",
- "fns_25",
- "fns_26",
- "fns_27",
- "fns_28",
- "modules_aot",
+ "game-abi",
  "ps2-rt",
  "r5900",
+]
+
+[[package]]
+name = "ffx-engine"
+version = "0.1.0"
+dependencies = [
+ "ffx-assets",
+ "ffx-fmv",
+ "ffx-models",
+ "ffx-packs",
+ "ffx-scenery",
+ "fontdue",
+ "wgpu",
 ]
 
 [[package]]
@@ -258,32 +235,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "ffx-rewritten"
-version = "0.1.0"
-dependencies = [
- "ffx-assets",
- "ffx-engine",
- "ps2-rt",
-]
-
-[[package]]
 name = "ffx-models"
 version = "0.1.0"
 dependencies = [
  "ffx-assets",
-]
-
-[[package]]
-name = "ffx-engine"
-version = "0.1.0"
-dependencies = [
- "ffx-assets",
- "ffx-scenery",
- "ffx-fmv",
- "ffx-models",
- "ffx-packs",
- "fontdue",
- "wgpu",
 ]
 
 [[package]]
@@ -300,18 +255,36 @@ name = "ffx-play"
 version = "0.1.0"
 dependencies = [
  "ffx-assets",
- "ffx-scenery",
  "ffx-dispatch",
+ "ffx-engine",
  "ffx-fmv",
  "ffx-rewritten",
- "ffx-engine",
+ "ffx-scenery",
+ "flate2",
  "fontdue",
+ "game-abi",
  "libloading",
  "p2s-import",
  "png 0.18.1",
  "ps2-elf",
  "ps2-rt",
  "wgpu",
+]
+
+[[package]]
+name = "ffx-rewritten"
+version = "0.1.0"
+dependencies = [
+ "ffx-assets",
+ "ffx-engine",
+ "ps2-rt",
+]
+
+[[package]]
+name = "ffx-scenery"
+version = "0.1.0"
+dependencies = [
+ "ffx-assets",
 ]
 
 [[package]]
@@ -327,209 +300,6 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
-]
-
-[[package]]
-name = "fns_00"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_01"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_02"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_03"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_04"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_05"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_06"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_07"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_08"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_09"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_10"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_11"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_12"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_13"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_14"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_15"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_16"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_17"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_18"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_19"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_20"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_21"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_22"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_23"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_24"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_25"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_26"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_27"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
-name = "fns_28"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
 ]
 
 [[package]]
@@ -598,6 +368,10 @@ dependencies = [
  "pin-project-lite",
  "slab",
 ]
+
+[[package]]
+name = "game-abi"
+version = "0.1.0"
 
 [[package]]
 name = "gl_generator"
@@ -818,109 +592,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "maot_00"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_01"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_02"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_03"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_04"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_05"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_06"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_07"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_08"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_09"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_10"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_11"
-version = "0.1.0"
-dependencies = [
- "maot_base",
- "ps2-rt",
-]
-
-[[package]]
-name = "maot_base"
-version = "0.1.0"
-dependencies = [
- "ps2-rt",
-]
-
-[[package]]
 name = "metal"
 version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -953,27 +624,6 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
-]
-
-[[package]]
-name = "modules_aot"
-version = "0.1.0"
-dependencies = [
- "maot_00",
- "maot_01",
- "maot_02",
- "maot_03",
- "maot_04",
- "maot_05",
- "maot_06",
- "maot_07",
- "maot_08",
- "maot_09",
- "maot_10",
- "maot_11",
- "maot_base",
- "ps2-rt",
- "r5900",
 ]
 
 [[package]]
@@ -1140,6 +790,7 @@ version = "0.1.0"
 dependencies = [
  "ffx-assets",
  "ffx-sound",
+ "game-abi",
  "libloading",
  "r5900",
 ]

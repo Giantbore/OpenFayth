@@ -1,4 +1,5 @@
-//! A whole build: unpack, translate the game from the disc image, compile, put the result together.
+//! A whole build: unpack, translate the game from the disc image, compile its code library, put it beside the engine
+//! (compiled beforehand, see `build_engine`). A folder that already has the right library only gets the new engine.
 //! Everything temporary stays in the work folder; the user's own Rust, Cargo or Zig settings are not read.
 
 use std::fs::{self, File};
@@ -9,11 +10,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use sha2::Digest as _;
+
 use crate::{extras, linker, payload, result};
 
 /// Free space asked for a whole build, and when the work folder of a failed one is reused.
 const SPACE_NEEDED: u64 = 5_000_000_000;
 const SPACE_AGAIN: u64 = 1_500_000_000;
+/// When only the engine is replaced.
+const SPACE_UPDATE: u64 = 600_000_000;
+/// File of the game folder that says what its game code library was built from.
+pub const INFO: &str = "game-code.txt";
 /// File that says a folder is one of our work folders: nothing else is ever deleted.
 const MARKER: &str = "openfayth-work-folder.txt";
 const MARKER_TEXT: &str = "Temporary files of OpenFayth Setup. This whole folder can be deleted.\n";
@@ -46,6 +53,23 @@ impl Target {
             Target::Handheld
         } else {
             Target::Linux
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Windows => "windows",
+            Target::Linux => "linux",
+            Target::Handheld => "handheld",
+            Target::Android => "android",
+        }
+    }
+
+    /// The game code library, built from the player's disc (`program` is the engine).
+    pub fn library(self) -> &'static str {
+        match self {
+            Target::Windows => "game_code.dll",
+            _ => "libgame_code.so",
         }
     }
 
@@ -165,6 +189,8 @@ pub enum Stage {
     Translating(f32),
     /// Parts compiled, parts in all.
     Compiling(usize, usize),
+    /// Only the engine is replaced.
+    Updating(f32),
     Finishing,
 }
 
@@ -177,6 +203,7 @@ impl Stage {
             Stage::Unpacking(f) => 0.02 + 0.08 * f,
             Stage::Translating(f) => 0.10 + 0.08 * f,
             Stage::Compiling(n, total) => 0.18 + 0.80 * n.min(total) as f32 / total.max(1) as f32,
+            Stage::Updating(f) => 0.02 + 0.96 * f,
             Stage::Finishing => 0.99,
         }
     }
@@ -204,16 +231,46 @@ pub fn free_space(folder: &Path) -> Option<u64> {
     folder.ancestors().find(|p| p.is_dir()).and_then(|p| fs4::available_space(p).ok())
 }
 
+pub fn game_info(target: Target, disc: &str) -> String {
+    format!("interface={}\ntarget={}\ndisc={disc}\n", game_abi::ABI_VERSION, target.name())
+}
+
+/// The folder holds a library of this interface version for this system, from the disc `disc` (any disc if None).
+fn has_library(job: &Job, disc: Option<&str>) -> bool {
+    let info = fs::read_to_string(job.out.join(INFO)).unwrap_or_default();
+    let matches = match disc {
+        Some(disc) => info == game_info(job.target, disc),
+        None => info.starts_with(&game_info(job.target, "").replace("disc=\n", "disc=")),
+    };
+    matches
+        && match job.target {
+            Target::Android => crate::apk::has_library(&job.out.join(result::APK)),
+            _ => job.out.join(job.target.library()).is_file(),
+        }
+}
+
+/// Cheap enough for each frame of the window: the disc is only compared when the build starts.
 pub fn space_needed(job: &Job) -> u64 {
+    space_for(job, !job.only_extras && has_library(job, None))
+}
+
+fn space_for(job: &Job, update: bool) -> u64 {
     let extras = job.extras.iter().map(|d| d.size).sum::<u64>();
     if job.only_extras {
         return extras + (64 << 20);
     }
     // Less is needed once the payload is unpacked (`OPENFAYTH_PAYLOAD_DIR`: see `unpack`).
     let unpacked = job.work.join(MARKER).is_file() || std::env::var_os("OPENFAYTH_PAYLOAD_DIR").is_some();
-    let base = if unpacked { SPACE_AGAIN } else { SPACE_NEEDED };
+    let base = if update { SPACE_UPDATE } else if unpacked { SPACE_AGAIN } else { SPACE_NEEDED };
     let disc = job.iso.as_ref().filter(|_| job.copy_disc).and_then(|i| fs::metadata(i).ok()).map_or(0, |m| m.len());
     base + disc + extras
+}
+
+/// What tells the disc of a library again.
+fn disc_identity(job: &Job) -> Result<String, Failure> {
+    let Some(iso) = &job.iso else { return Ok("stub".into()) };
+    let disc = openfayth_generator::check_disc(iso).map_err(|e| Failure::Translate(e.to_string()))?;
+    Ok(format!("{} {}", disc.serial, disc.sha256))
 }
 
 /// Removes a work folder, only if it is one of ours.
@@ -245,7 +302,9 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), Failure> {
 /// cancellation, kept after a failure so that trying again goes faster.
 pub fn run(job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage)) -> Result<PathBuf, Failure> {
     let free = free_space(&job.out);
-    let need = space_needed(job);
+    // A disc that cannot be read is reported by the build itself.
+    let update = !job.only_extras && disc_identity(job).is_ok_and(|disc| has_library(job, Some(&disc)));
+    let need = space_for(job, update);
     if let Some(free) = free.filter(|&f| f < need) {
         return Err(Failure::NoSpace(need, free));
     }
@@ -263,7 +322,7 @@ pub fn run(job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage)) -> R
         }
         return done.map_err(|f| if cancel.load(Ordering::Relaxed) { Failure::Cancelled } else { f }).map(|()| job.out.clone());
     }
-    let done = done.and_then(|()| prepare_work(job)).and_then(|()| build(job, cancel, &mut log, progress));
+    let done = done.and_then(|()| prepare_work(job)).and_then(|()| build(job, update, cancel, &mut log, progress));
     let done = match done {
         Err(_) if cancel.load(Ordering::Relaxed) => Err(Failure::Cancelled),
         other => other,
@@ -292,30 +351,37 @@ fn finish_log(job: &Job, log: File) {
     }
 }
 
-/// The unpacked payload. `OPENFAYTH_PAYLOAD_DIR` (development only) gives one already unpacked.
-fn unpack(job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage)) -> Result<(PathBuf, Option<u64>), Failure> {
+/// The unpacked payload, or with `quick` only what replacing the engine needs.
+/// `OPENFAYTH_PAYLOAD_DIR` (development only) gives one already unpacked.
+fn unpack(job: &Job, quick: bool, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage)) -> Result<(PathBuf, Option<u64>), Failure> {
     let fail = |e: io::Error| Failure::Unpack(e.to_string());
     if let Some(folder) = std::env::var_os("OPENFAYTH_PAYLOAD_DIR") {
         return Ok((std::path::absolute(folder).map_err(fail)?, None));
     }
     let program = std::env::current_exe().map_err(fail)?;
     let trailer = payload::trailer(&program).map_err(fail)?.ok_or(Failure::NotPacked)?;
-    let folder = job.work.join("p");
+    let folder = job.work.join(if quick { "q" } else { "p" });
     let stamp = job.work.join("unpacked.txt");
-    if fs::read_to_string(&stamp).ok() != Some(trailer.name()) {
-        let _ = fs::remove_file(&stamp);
+    if quick || fs::read_to_string(&stamp).ok() != Some(trailer.name()) {
+        if !quick {
+            let _ = fs::remove_file(&stamp);
+        }
         if folder.exists() {
             fs::remove_dir_all(&folder).map_err(fail)?;
         }
         let mut last = -1.0;
-        payload::extract(&program, &trailer, &folder, cancel, &mut |f| {
+        let mut shown = |f: f32| {
             if f - last >= 0.005 {
                 last = f;
-                progress(Stage::Unpacking(f));
+                progress(if quick { Stage::Updating(f) } else { Stage::Unpacking(f) });
             }
-        })
-        .map_err(fail)?;
-        fs::write(&stamp, trailer.name()).map_err(fail)?;
+        };
+        if quick {
+            payload::extract_quick(&program, &trailer, &folder, cancel, &mut shown).map_err(fail)?;
+        } else {
+            payload::extract(&program, &trailer, &folder, cancel, &mut shown).map_err(fail)?;
+            fs::write(&stamp, trailer.name()).map_err(fail)?;
+        }
     }
     Ok((folder, Some(trailer.offset)))
 }
@@ -343,11 +409,6 @@ fn translate(job: &Job, source: &Path, log: &mut File, progress: &mut dyn FnMut(
     })
 }
 
-/// A string of a TOML file.
-fn toml_string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
 struct Tools {
     rust: PathBuf,
     cargo_home: PathBuf,
@@ -356,7 +417,7 @@ struct Tools {
 }
 
 /// Cargo with nothing of the user's environment or configuration.
-fn cargo(job: &Job, tools: &Tools, manifest: &Path) -> Command {
+fn cargo(job: &Job, tools: &Tools, manifest: &Path, what: &[&str]) -> Command {
     let exe = |name: &str| tools.rust.join("bin").join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
     let mut c = Command::new(exe("cargo"));
     c.env_clear();
@@ -403,7 +464,6 @@ fn cargo(job: &Job, tools: &Tools, manifest: &Path) -> Command {
     // Started from the root of the drive: a configuration file in a folder above the work folder is not read.
     let root = job.work.ancestors().last().unwrap_or(&job.work);
     c.current_dir(root);
-    let what: &[&str] = if job.target == Target::Android { &["--lib", "-p", "ffx-play"] } else { &["--bin", "ffx-play"] };
     c.args(["build", "--release", "--offline"]).args(what).args(["--target", job.target.triple(), "-j"])
         .arg(job.jobs.to_string())
         .arg("--manifest-path")
@@ -441,8 +501,8 @@ fn kill(child: &mut Child) {
 }
 
 /// Number of compilations cargo is going to do, to show "n of N". Zero if it cannot tell.
-fn count_units(job: &Job, tools: &Tools, manifest: &Path) -> usize {
-    let mut c = cargo(job, tools, manifest);
+fn count_units(job: &Job, tools: &Tools, manifest: &Path, what: &[&str]) -> usize {
+    let mut c = cargo(job, tools, manifest, what);
     c.args(["-Z", "unstable-options", "--unit-graph"]).env("RUSTC_BOOTSTRAP", "1");
     c.output().ok().filter(|o| o.status.success()).map_or(0, |o| String::from_utf8_lossy(&o.stdout).matches("\"mode\":").count())
 }
@@ -462,11 +522,10 @@ fn a_failed_build_tells_its_cause() {
     assert_eq!(cause("warning: nothing\n"), None);
 }
 
-fn compile(job: &Job, tools: &Tools, source: &Path, cancel: &AtomicBool, log: &mut File, progress: &mut dyn FnMut(Stage)) -> Result<(), Failure> {
+fn compile(job: &Job, tools: &Tools, manifest: &Path, what: &[&str], cancel: &AtomicBool, log: &mut File, progress: &mut dyn FnMut(Stage)) -> Result<(), Failure> {
     let fail = |e: io::Error| Failure::Compile(e.to_string());
-    let manifest = source.join("game").join("Cargo.toml");
-    let total = count_units(job, tools, &manifest);
-    let mut command = cargo(job, tools, &manifest);
+    let total = count_units(job, tools, manifest, what);
+    let mut command = cargo(job, tools, manifest, what);
     command.arg("--message-format=json-render-diagnostics").stdout(Stdio::piped()).stderr(Stdio::piped());
     let _ = writeln!(log, "compiling for {} ({total} parts, {} jobs)", job.target.triple(), job.jobs);
     let mut child = command.spawn().map_err(fail)?;
@@ -519,39 +578,99 @@ fn compile(job: &Job, tools: &Tools, source: &Path, cancel: &AtomicBool, log: &m
     Ok(())
 }
 
-fn build(job: &Job, cancel: &AtomicBool, log: &mut File, progress: &mut dyn FnMut(Stage)) -> Result<(), Failure> {
-    let _ = writeln!(log, "OpenFayth Setup {} - {:?} - work folder {}", env!("CARGO_PKG_VERSION"), job.target, job.work.display());
-    progress(Stage::Unpacking(0.0));
-    let (payload, program_size) = unpack(job, cancel, progress)?;
-    check_cancel(cancel)?;
+/// Cargo's build folder for the chosen system.
+fn built(job: &Job) -> PathBuf {
+    job.work.join("target").join(job.target.triple()).join("release")
+}
+
+/// The folders of a build. Zig writes a command line too long for Windows in `tmp` of its local cache, without creating
+/// that folder: with a long work path the last link failed with "FileNotFound".
+fn work_folders(work: &Path) -> io::Result<()> {
+    for folder in ["cargo", "tmp", "home", "zig-local/tmp", "zig-cache/tmp"] {
+        fs::create_dir_all(work.join(folder))?;
+    }
+    Ok(())
+}
+
+/// Translates the disc and compiles its code library; returns where the library is.
+fn build_library(job: &Job, payload: &Path, program_size: Option<u64>, cancel: &AtomicBool, log: &mut File, progress: &mut dyn FnMut(Stage)) -> Result<PathBuf, Failure> {
     let source = payload.join("src");
     translate(job, &source, log, progress)?;
     check_cancel(cancel)?;
 
     let fail = |e: io::Error| Failure::Compile(e.to_string());
-    let cargo_home = job.work.join("cargo");
-    // Zig writes a command line too long for Windows in `tmp` of its local cache, without creating that folder: with a long
-    // work path the last link failed with "FileNotFound".
-    for folder in [&cargo_home, &job.work.join("tmp"), &job.work.join("home"), &job.work.join("zig-local").join("tmp"), &job.work.join("zig-cache").join("tmp")] {
-        fs::create_dir_all(folder).map_err(fail)?;
-    }
-    let vendor = payload.join("vendor");
-    let vendor = vendor.to_str().ok_or_else(|| Failure::Compile("the path of the work folder is not valid Unicode".into()))?;
-    let config = format!(
-        "[source.crates-io]\nreplace-with = \"payload\"\n\n[source.payload]\ndirectory = {}\n\n[net]\noffline = true\n",
-        toml_string(vendor)
-    );
-    fs::write(cargo_home.join("config.toml"), config).map_err(fail)?;
+    work_folders(&job.work).map_err(fail)?;
     let tools = Tools {
         rust: payload.join("rust"),
-        cargo_home,
+        cargo_home: job.work.join("cargo"),
         linker: linker::copy_of_self(&job.work.join("link"), program_size).map_err(fail)?,
         zig: payload.join("zig").join(if cfg!(windows) { "zig.exe" } else { "zig" }),
     };
-    compile(job, &tools, &source, cancel, log, progress)?;
+    // Only local crates: nothing to download.
+    let manifest = source.join("game").join("generated").join("Cargo.toml");
+    compile(job, &tools, &manifest, &["-p", "game-code"], cancel, log, progress)?;
+    Ok(built(job).join(job.target.library()))
+}
+
+fn build(job: &Job, update: bool, cancel: &AtomicBool, log: &mut File, progress: &mut dyn FnMut(Stage)) -> Result<(), Failure> {
+    let _ = writeln!(log, "OpenFayth Setup {} - {:?} - work folder {}", env!("CARGO_PKG_VERSION"), job.target, job.work.display());
+    let disc = disc_identity(job).inspect_err(|e| {
+        let _ = writeln!(log, "{e:?}");
+    })?;
+    progress(if update { Stage::Updating(0.0) } else { Stage::Unpacking(0.0) });
+    let (payload, program_size) = unpack(job, update, cancel, progress)?;
+    check_cancel(cancel)?;
+    let library = if !update {
+        Some(build_library(job, &payload, program_size, cancel, log, progress)?)
+    } else {
+        let _ = writeln!(log, "the game code library of this folder is kept: only the engine is replaced");
+        // On Android it is inside the application, which is made again.
+        if job.target == Target::Android {
+            let file = job.work.join(job.target.library());
+            crate::apk::take_library(&job.out.join(result::APK), &file).map_err(|e| Failure::Finish(e.to_string()))?;
+            Some(file)
+        } else {
+            None
+        }
+    };
     check_cancel(cancel)?;
 
     progress(Stage::Finishing);
-    let program = job.work.join("target").join(job.target.triple()).join("release").join(job.target.program());
-    result::assemble(job, &payload, &program, cancel).map_err(|e| Failure::Finish(e.to_string()))
+    result::assemble(job, &payload, library.as_deref(), &disc, cancel).map_err(|e| Failure::Finish(e.to_string()))
+}
+
+/// Where the tools of an engine build are: those of the machine that builds releases, not of a payload.
+pub struct Toolchain {
+    /// Sysroot of the Rust toolchain.
+    pub rust: PathBuf,
+    /// A Cargo home that already holds the libraries of the game (`cargo fetch`).
+    pub cargo_home: PathBuf,
+    pub zig: PathBuf,
+}
+
+/// Compiles the engine of `job.target` from the public sources in `source`, exactly as the game code library is
+/// compiled, and writes it with `engine.txt` into `job.out`.
+pub fn build_engine(job: &Job, source: &Path, toolchain: Toolchain, log: &mut File, progress: &mut dyn FnMut(Stage)) -> Result<(), Failure> {
+    let fail = |e: io::Error| Failure::Compile(e.to_string());
+    prepare_work(job)?;
+    work_folders(&job.work).map_err(fail)?;
+    let tools = Tools {
+        rust: toolchain.rust,
+        cargo_home: toolchain.cargo_home,
+        linker: linker::copy_of_self(&job.work.join("link"), None).map_err(fail)?,
+        zig: toolchain.zig,
+    };
+    let what: &[&str] = if job.target == Target::Android { &["--locked", "--lib", "-p", "ffx-play"] } else { &["--locked", "--bin", "ffx-play"] };
+    let manifest = source.join("game").join("Cargo.toml");
+    compile(job, &tools, &manifest, what, &AtomicBool::new(false), log, progress)?;
+
+    let done = |e: io::Error| Failure::Finish(e.to_string());
+    fs::create_dir_all(&job.out).map_err(done)?;
+    let program = job.out.join(job.target.program());
+    fs::copy(built(job).join(job.target.program()), &program).map_err(done)?;
+    let mut hash = sha2::Sha256::new();
+    io::copy(&mut File::open(&program).map_err(done)?, &mut hash).map_err(done)?;
+    let sha256: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let info = format!("version={}\ninterface={}\nsha256={sha256}\n", env!("CARGO_PKG_VERSION"), game_abi::ABI_VERSION);
+    fs::write(job.out.join("engine.txt"), info).map_err(done)
 }

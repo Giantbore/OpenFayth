@@ -1,7 +1,7 @@
 //! Support for the translated code of the 0x01B00000 modules.
 //! A translated function `f(c, b, o)` (b = function address, o = entry word) returns the next address
 //! in the low 32 bits and a flag below.
-use ps2_rt::Ctx;
+use game_abi::Ctx;
 
 /// Jump `j`/`jal`/`jr`/`jalr`: the target may be a drawing function.
 pub const DRAWING: u64 = 1 << 32;

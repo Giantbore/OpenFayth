@@ -1,4 +1,4 @@
-//! The folder of the game: program, SDL2, launcher, licences, and the disc image if asked.
+//! The folder of the game: engine, game code library, SDL2, launcher, licences, and the disc image if asked.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::make::{Job, Target};
+use crate::make::{self, Job, Target};
 
 const LAUNCH_SH: &str = include_str!("../launchers/launch.sh");
 /// Size of one part of a split disc image, the same as `split -b 2000M`.
@@ -125,13 +125,28 @@ fn copy_disc(iso: &Path, out: &Path, part: Option<u64>, cancel: &AtomicBool) -> 
     Ok(())
 }
 
-pub fn assemble(job: &Job, payload: &Path, program: &Path, cancel: &AtomicBool) -> io::Result<()> {
+/// `library`: the game code library to put beside the engine, None to keep the one already there (never on Android,
+/// where both are inside the application). `disc`: identity of the disc it was built from.
+pub fn assemble(job: &Job, payload: &Path, library: Option<&Path>, disc: &str, cancel: &AtomicBool) -> io::Result<()> {
     let out = &job.out;
+    let quick = payload.join(crate::payload::QUICK);
+    let engine = quick.join("engines").join(job.target.name()).join(job.target.program());
+    // Written again last: a folder left half done is built again.
+    match fs::remove_file(out.join(make::INFO)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    if let Some(library) = library.filter(|_| job.target != Target::Android) {
+        fs::copy(library, out.join(job.target.library()))?;
+    }
     match job.target {
-        Target::Android => crate::apk::build(&payload.join("android/shell.apk"), program, job.keep_logs, &out.join(APK_KEY), &out.join(APK))?,
-        Target::Handheld => drop(fs::copy(program, out.join(job.target.program()))?),
+        Target::Android => {
+            let library = library.ok_or_else(|| io::Error::other("no game code library"))?;
+            crate::apk::build(&quick.join("android/shell.apk"), &engine, library, job.keep_logs, &out.join(APK_KEY), &out.join(APK))?
+        }
+        Target::Handheld => drop(fs::copy(engine, out.join(job.target.program()))?),
         Target::Windows | Target::Linux => {
-            fs::copy(program, out.join(launcher_name(job.target)))?;
+            fs::copy(engine, out.join(launcher_name(job.target)))?;
             // What the versions before 1.2.2 wrote for the same purpose.
             for old in [job.target.program(), "play.bat", "play.sh"] {
                 let _ = fs::remove_file(out.join(old));
@@ -139,18 +154,12 @@ pub fn assemble(job: &Job, payload: &Path, program: &Path, cancel: &AtomicBool) 
         }
     }
     match job.target {
-        Target::Windows => drop(fs::copy(payload.join("sdl2/windows/SDL2.dll"), out.join("SDL2.dll"))?),
-        Target::Linux => drop(fs::copy(payload.join("sdl2/linux/libSDL2-2.0.so.0"), out.join("libSDL2-2.0.so.0"))?),
+        Target::Windows => drop(fs::copy(quick.join("sdl2/windows/SDL2.dll"), out.join("SDL2.dll"))?),
+        Target::Linux => drop(fs::copy(quick.join("sdl2/linux/libSDL2-2.0.so.0"), out.join("libSDL2-2.0.so.0"))?),
         // The handheld has its own SDL2, and the application shell holds one.
         Target::Handheld | Target::Android => {}
     }
-    let source = payload.join("src");
-    let licences = out.join("licences");
-    copy_folder(&payload.join("licences"), &licences)?;
-    for name in ["LICENSE", "CREDITS.md"] {
-        fs::copy(source.join(name), licences.join(name))?;
-    }
-    copy_folder(&source.join("LICENSES"), &licences)?;
+    copy_folder(&quick.join("licences"), &out.join("licences"))?;
     let remembered = job.iso.as_deref().filter(|_| job.target == Target::here() && !job.copy_disc);
     let remembered = remembered.map(std::path::absolute).transpose()?;
     let script = out.join(launcher_name(job.target));
@@ -176,7 +185,7 @@ pub fn assemble(job: &Job, payload: &Path, program: &Path, cancel: &AtomicBool) 
     if let Some(iso) = job.iso.as_deref().filter(|_| job.copy_disc) {
         copy_disc(iso, out, job.split.then_some(PART), cancel)?;
     }
-    Ok(())
+    fs::write(out.join(make::INFO), make::game_info(job.target, disc))
 }
 
 /// Starts the game built for this computer.

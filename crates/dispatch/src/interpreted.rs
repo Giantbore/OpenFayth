@@ -6,7 +6,8 @@
 //! Origin: same rules as `ps2-emit` (generated table `interpreted_ops.rs`). Each instruction is decoded once;
 //! a word changed in RAM (another module loaded) is decoded again.
 use crate::interpreted_ops::{operation, Op};
-use ps2_rt::Ctx;
+use game_abi::Block;
+use ps2_rt::{Ctx, OptAddr};
 use r5900::{decode_at, Flow, Insn};
 use std::cell::RefCell;
 
@@ -112,18 +113,36 @@ fn execute_span(c: &mut Ctx, start_data: u32, end_value: u32) {
         pc = if jump_value && drawn(c, next_here) { c.u32(31) } else { next_here };
     }
     STEP.with(|p| *p.borrow_mut() = cache);
-    c.jump = Some(pc);
+    c.jump = OptAddr::Some(pc);
 }
 
 /// Modules translated in advance (crate `modules_aot`); the interpreter only handles the blocks without translation.
 /// `FFX_MODULES_AOT=0`: interpret everything (comparison).
 pub fn execute_module(c: &mut Ctx) {
     static AOT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("FFX_MODULES_AOT").map_or(true, |v| v != "0"));
-    if *AOT { modules_aot::execute(c, drawn, one_block) } else { execute(c) }
+    if *AOT {
+        // The pointer keeps the provenance of the whole context: the callbacks rely on it.
+        let abi = unsafe { &mut *(c as *mut Ctx as *mut game_abi::Ctx) };
+        crate::dispatch::execute_module()(abi, drawn_call, block_call)
+    } else {
+        execute(c)
+    }
 }
 
 fn drawn(c: &mut Ctx, target_value: u32) -> bool {
     ps2_rt::active_engine() && ffx_rewritten::engine_hooks::function_module(c, target_value)
+}
+
+/// `drawn` and `one_block` as the library calls them.
+extern "C-unwind" fn drawn_call(c: &mut game_abi::Ctx, target_value: u32) -> bool {
+    // SAFETY: the library hands back the context `execute_module` gave it, first field of `Ctx`.
+    drawn(unsafe { &mut *(c as *mut game_abi::Ctx as *mut Ctx) }, target_value)
+}
+
+extern "C-unwind" fn block_call(c: &mut game_abi::Ctx, pc: u32) -> Block {
+    // SAFETY: as above.
+    let (next, jump) = one_block(unsafe { &mut *(c as *mut game_abi::Ctx as *mut Ctx) }, pc);
+    Block { next, jump }
 }
 
 /// Interprets from `pc` up to the first transfer included (or the end of the range), without tick.

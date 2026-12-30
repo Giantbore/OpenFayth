@@ -446,7 +446,9 @@ impl App {
                         .animate(true)
                         .text(RichText::new(format!("{} %", (fraction * 100.0).floor() as u32)).color(TEXT)),
                 );
-                ui.add(egui::Label::new(RichText::new(lang.long_wait()).small().color(MUTED)).wrap());
+                if !matches!(stage, Stage::Updating(_)) {
+                    ui.add(egui::Label::new(RichText::new(lang.long_wait()).small().color(MUTED)).wrap());
+                }
                 ui.add_space(8.0);
                 if ui.add_enabled_ui(!cancelling, |ui| wide(ui, lang.cancel(), CARD, BORDER)).inner.clicked() {
                     cancel.store(true, Ordering::Relaxed);

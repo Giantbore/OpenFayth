@@ -221,6 +221,13 @@ impl Ui {
                 Ui::It => format!("Compilazione: {n} parti su {total}"),
                 Ui::Es => format!("Compilando: {n} de {total} partes"),
             },
+            Stage::Updating(_) => self.pick([
+                "Updating the program, a few seconds",
+                "Mise à jour du programme, quelques secondes",
+                "Programm wird aktualisiert, einige Sekunden",
+                "Aggiornamento del programma, pochi secondi",
+                "Actualizando el programa, unos segundos",
+            ]).into(),
             Stage::Finishing => self.pick(["Finishing", "Finalisation", "Abschluss", "Operazioni finali", "Terminando"]).into(),
         }
     }

@@ -1,11 +1,12 @@
 //! Is a newer OpenFayth available? Asked once at the start, in the background, with the system's own `curl`.
 //!
-//! Only the address of the latest release is read: nothing about the player or the game is sent, nothing is downloaded or
-//! installed. Without `curl` or without internet, nothing is shown. OpenFayth Setup uses this same file.
+//! This file only reads the address of the latest release: nothing about the player or the game is sent, nothing is installed.
+//! Without `curl` or without internet, nothing is shown. OpenFayth Setup uses it too. The update of the game itself, on the
+//! player's yes, is in `self_update.rs`.
 use std::sync::OnceLock;
 
 /// Version of these sources: the one of OpenFayth Setup (see its test).
-pub const VERSION: &str = "1.2.5";
+pub const VERSION: &str = "1.3.0";
 /// Redirects to `.../releases/tag/setup-v<version>`.
 pub const PAGE: &str = "https://github.com/mugigi/OpenFayth/releases/latest";
 

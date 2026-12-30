@@ -381,14 +381,18 @@ pub const UNLIMITED: u32 = 1000;
 /// one step per successful second; a step that is too heavy is abandoned after half a second, then retried less and less
 /// often. Nothing is timed on the graphics card: only what has really been shown counts.
 pub struct LevelStep { request_value: u32, /** Screen: no point going beyond. */ ceiling: u32, /** 0: game images alone. */ rank: usize, start_data: f64, last_data: f64, done_value: u32, skipped: u32,
-    /** Step too heavy, instant of the next attempt, waiting. */ refusal: Option<(usize, f64, f64)> }
+    /** Step too heavy, instant of the next attempt, waiting. */ refusal: Option<(usize, f64, f64)>,
+    /** The scene has just changed: until then, a lost image is the loading, not the card. */ calm: f64, /** When the step was reached. */ since: f64 }
 
 const LEVEL_STEPS: [u32; 13] = [0, 30, 60, 90, 120, 144, 165, 200, 250, 330, 500, 700, UNLIMITED];
 /// Wait before retrying a step that is too heavy, in seconds: doubled at each failure.
-const WAIT: [f64; 2] = [8.0, 64.0];
+const WAIT: [f64; 2] = [1.0, 64.0];
+/// Seconds without judging the card after a change of scene; seconds a step must hold for its past failures to be forgotten.
+const CALM: f64 = 1.0;
+const HELD: f64 = 10.0;
 
 impl LevelStep {
-    pub fn new_value(ceiling: u32) -> LevelStep { LevelStep { request_value: 0, ceiling, rank: 0, start_data: 0.0, last_data: f64::MIN, done_value: 0, skipped: 0, refusal: None } }
+    pub fn new_value(ceiling: u32) -> LevelStep { LevelStep { request_value: 0, ceiling, rank: 0, start_data: 0.0, last_data: f64::MIN, done_value: 0, skipped: 0, refusal: None, calm: f64::MIN, since: 0.0 } }
 
     /// Another rate requested, or another place: the past failures no longer say anything.
     pub fn request_value(&mut self, pace: u32, new_place: bool) {
@@ -407,14 +411,18 @@ impl LevelStep {
     /// An image has just been shown at instant `t`. `skipped`: game images lost since the start. True if the step changes.
     pub fn shown_value(&mut self, t: f64, skipped: u32) -> bool {
         // Scene without intermediate images (video, menu, loading): the measurement starts again.
-        if t - self.last_data > 0.3 { (self.start_data, self.done_value, self.skipped) = (t, 0, skipped); }
+        if t - self.last_data > 0.3 { (self.start_data, self.done_value, self.skipped, self.calm) = (t, 0, skipped, t + CALM); }
         self.last_data = t;
         self.done_value += 1;
         let duration = t - self.start_data;
+        if t < self.calm {
+            if skipped != self.skipped { (self.start_data, self.done_value, self.skipped) = (t, 1, skipped); }
+            return false;
+        }
         let lost = skipped != self.skipped;
         let slow = duration >= 0.5 && ((self.done_value - 1) as f64) < 0.9 * duration * self.pace() as f64;
         if self.rank > 0 && (lost || slow) {
-            let wait_value = self.refusal.filter(|r| r.0 == self.rank).map_or(WAIT[0], |r| (r.2 * 2.0).min(WAIT[1]));
+            let wait_value = self.refusal.filter(|r| r.0 == self.rank && t - self.since < HELD).map_or(WAIT[0], |r| (r.2 * 2.0).min(WAIT[1]));
             self.refusal = Some((self.rank, t + wait_value, wait_value));
             self.rank -= 1;
         } else if lost || duration >= 1.0 {
@@ -423,7 +431,7 @@ impl LevelStep {
             if !mount { return false; }
             self.rank += 1;
         } else { return false; }
-        (self.start_data, self.done_value, self.skipped) = (t, 1, skipped);
+        (self.start_data, self.done_value, self.skipped, self.since) = (t, 1, skipped, t);
         true
     }
 }
@@ -465,6 +473,29 @@ mod tests {
         (p.pace(), lost_value, shown_item as f64 / duration)
     }
 
+    /// A place loads (images lost, nothing in between for half a second): the rate must not fall for seconds.
+    #[test]
+    fn level_step_after_a_loading() {
+        let mut p = LevelStep::new_value(60);
+        p.request_value(60, false);
+        let (mut t, mut lost, mut low) = (0.0, 0, 0.0);
+        while t < 60.0 {
+            let step = 1.0 / p.pace().max(25) as f64;
+            t += step;
+            if (t % 15.0) < step { t += 0.5; lost += 9; p.request_value(60, true); p.interrupt(); }
+            if (t % 15.0) > 0.9 && (t % 15.0) < 0.9 + step { lost += 1; }
+            p.shown_value(t, lost);
+            if t > 10.0 && p.pace() < 60 { low += step; }
+        }
+        assert!(low < 0.1, "{low} s below the requested rate");
+        // One hiccup outside a loading: back within about two seconds.
+        let hiccup = t;
+        lost += 1;
+        p.shown_value(t, lost);
+        while p.pace() < 60 { t += 1.0 / p.pace().max(25) as f64; p.shown_value(t, lost); }
+        assert!(t - hiccup < 2.5, "{} s", t - hiccup);
+    }
+
     #[test]
     fn level_steps() {
         // Fast card: the requested rate; console screen: its ceiling; average card: 30; card just fast enough for the game: 25, without loss.
@@ -481,7 +512,7 @@ mod tests {
         p.request_value(60, false);
         let (mut t, mut trials) = (0.0, 0);
         while t < 100.0 { t += 0.04; trials += (p.shown_value(t, 0) && p.pace() == 30) as u32; }
-        assert!(p.pace() <= 30 && (3..=5).contains(&trials), "{trials}");
+        assert!(p.pace() <= 30 && (5..=8).contains(&trials), "{trials}"); // after 1, 2, 4... 64 s
         assert!(p.refusal.is_some_and(|r| r.2 == WAIT[1]));
         p.request_value(60, true);
         assert!(p.refusal.is_none());

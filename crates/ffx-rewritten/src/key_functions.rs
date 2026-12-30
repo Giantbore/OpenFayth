@@ -265,7 +265,7 @@ pub fn skip_if_object_3136d0_active(c: &mut Ctx) {
     c.set32(V0, OBJECT_3136D0 & 0xffff_0000);
     if c.lw(OBJECT_3136D0) != 0 {
         // `j FUN_001946e0`: terminal jump, ra unchanged.
-        c.jump = Some(FN_3_1946E0);
+        c.jump = ps2_rt::OptAddr::Some(FN_3_1946E0);
         return;
     }
     return_value(c);
@@ -301,7 +301,7 @@ pub fn refresh_zone_per_flags(c: &mut Ctx) {
         c.set64(S0, c.ld(sp));
         c.set32(SP, sp.wrapping_add(0x20));
         c.set32(A0, ZONE_764990);
-        c.jump = Some(FN_REFRESH_ZONE);
+        c.jump = ps2_rt::OptAddr::Some(FN_REFRESH_ZONE);
         return;
     }
 
@@ -354,7 +354,7 @@ pub fn advance_transition_counter(c: &mut Ctx) {
     // `j FUN_002d6650`: ra and sp are restored in the jump's delay slot.
     c.set64(RA, c.ld(sp));
     c.set32(SP, sp.wrapping_add(0x10));
-    c.jump = Some(FN_STEP_END);
+    c.jump = ps2_rt::OptAddr::Some(FN_STEP_END);
 }
 
 /// `FUN_0020a998` — walks the eight pointers of the table 0x0068f0a8 and updates
@@ -590,7 +590,7 @@ pub fn setting_pass_a_images_day(c: &mut Ctx) {
         call(c, FN_3_14A068);
         c.set64(RA, c.ld(sp));
         c.set32(SP, sp.wrapping_add(0x10));
-        c.jump = Some(FN_3_2D3DD8);
+        c.jump = ps2_rt::OptAddr::Some(FN_3_2D3DD8);
         return;
     }
 
@@ -724,7 +724,7 @@ pub fn apply_rectangle_per_step(c: &mut Ctx) {
         c.set64(A1, 0);
         c.set64(S0, c.ld(sp));
         c.set32(SP, sp.wrapping_add(0x30));
-        c.jump = Some(FN_1DC38);
+        c.jump = ps2_rt::OptAddr::Some(FN_1DC38);
         return;
     }
 
@@ -747,7 +747,7 @@ pub fn apply_rectangle_per_step(c: &mut Ctx) {
         c.set32(A0, width_value >> 11);
         c.set64(S0, c.ld(sp));
         c.set32(SP, sp.wrapping_add(0x30));
-        c.jump = Some(FN_1DB88);
+        c.jump = ps2_rt::OptAddr::Some(FN_1DB88);
         return;
     }
 
@@ -787,7 +787,7 @@ pub fn apply_rectangle_per_step(c: &mut Ctx) {
         c.set64(S0, c.ld(sp));
         c.set32(A0, ((c.u32(A0) as i32) >> 11) as u32);
         c.set32(SP, sp.wrapping_add(0x30));
-        c.jump = Some(FN_1DC38);
+        c.jump = ps2_rt::OptAddr::Some(FN_1DC38);
         return;
     }
 
@@ -831,7 +831,7 @@ pub fn fill_rectangle_per_byte_450(c: &mut Ctx) {
     c.set64(A0, stream_value);
     c.set64(RA, c.ld(sp));
     c.set32(SP, sp.wrapping_add(0x10));
-    c.jump = Some(FN_INDEX_ZONE_16);
+    c.jump = ps2_rt::OptAddr::Some(FN_INDEX_ZONE_16);
 }
 
 
@@ -1777,7 +1777,7 @@ pub fn skip_if_object_3136d0_active_again(c: &mut Ctx) {
     let object = c.lw(0x0031_36d0);
     c.set32(V1, object);
     if object != 0 {
-        c.jump = Some(FN_3_194780);
+        c.jump = ps2_rt::OptAddr::Some(FN_3_194780);
         return;
     }
     return_value(c);
@@ -1792,7 +1792,7 @@ pub fn skip_if_object_3136d0_active_ter(c: &mut Ctx) {
     let object = c.lw(0x0031_36d0);
     c.set32(V1, object);
     if object != 0 {
-        c.jump = Some(FN_3_1947B0);
+        c.jump = ps2_rt::OptAddr::Some(FN_3_1947B0);
         return;
     }
     return_value(c);
@@ -1844,7 +1844,7 @@ pub fn program_transfer_and_maj(c: &mut Ctx) {
     call(c, FN_INDEX_ZONE_16);
     c.set64(RA, c.ld(sp));
     c.set32(SP, sp.wrapping_add(0x10));
-    c.jump = Some(FN_1_10E2B0);
+    c.jump = ps2_rt::OptAddr::Some(FN_1_10E2B0);
 }
 
 /// `FUN_0011fc58` — publishes to the GS registers 0x12000080/0x70/0x90/0xa0 the
@@ -1978,7 +1978,7 @@ pub fn restore_drawing_environment(c: &mut Ctx) {
     c.set64(S1, c.ld(sp.wrapping_add(0x10)));
     c.set64(S0, c.ld(sp));
     c.set32(SP, sp.wrapping_add(0x30));
-    c.jump = Some(FN_1D8A0);
+    c.jump = ps2_rt::OptAddr::Some(FN_1D8A0);
 }
 
 /// `FUN_0010eb38` — predicate: bit 14 of the return of `FUN_00173ab8`.

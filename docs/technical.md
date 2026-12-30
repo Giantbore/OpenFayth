@@ -6,8 +6,8 @@ To play, the [README](../README.md) is enough. This page is for the curious and 
 
 1. `tools/generate.py` reads your disc image and translates the game's program (MIPS machine code) into Rust. This is
    static recompilation: the game logic stays the original one.
-2. That code is compiled together with a small runtime that provides what the console's system provided: threads,
-   memory card, controller, disc access.
+2. That code is compiled into a library of its own, loaded by the engine: a program that provides what the console's
+   system provided (threads, memory card, controller, disc access) and needs no game code to be compiled.
 3. Everything you see is drawn by a new graphics engine (Vulkan or OpenGL ES). It reads models, textures and maps
    directly from the disc image instead of imitating the console's graphics chip.
 4. The sound driver is rewritten too; it reads the game's sound banks and driver file from the disc image.
@@ -19,14 +19,18 @@ More in [architecture.md](architecture.md).
 `openfayth-setup --check <iso>` and
 `openfayth-setup --build <iso> --target <windows|linux|handheld> --out <folder>`.
 
-The release of OpenFayth Setup is made by `.github/workflows/setup.yml` from `tools/setup/`. It carries the compiler, the libraries and the
-sources, so it needs neither an installation nor an internet connection. Its window (egui) needs OpenGL, and on Linux an X11 or Wayland desktop.
+The release of OpenFayth Setup is made by `.github/workflows/setup.yml` from `tools/setup/`. It carries the engine compiled for each system,
+the compiler and the sources of the game code library, so it needs neither an installation nor an internet connection.
+Run again over a game folder, it only replaces the engine when `game-code.txt` shows that the library there still fits
+(same interface version, system and disc). Its window (egui) needs OpenGL, and on Linux an X11 or Wayland desktop.
 About 5 GB of free disk space and preferably 8 GB of memory are needed.
 
 ## Files of the game's folder
 
 | File | Content |
 |---|---|
+| `game_code.dll`, `libgame_code.so` | the game translated from your disc (on Android: inside the APK) |
+| `game-code.txt` | interface version, system and disc of that library |
 | `openfayth.ini` | `disc=` the disc image, `keep_logs=` 1 to write a log of each run |
 | `settings.txt` | the choices made in the menu |
 | `memcard0/` | the game's saves |

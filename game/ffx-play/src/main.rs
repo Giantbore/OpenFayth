@@ -10,6 +10,7 @@
 // FFX_PLAY_PPM_EVERY=N + FFX_PLAY_PPM_DIR=d (a picture every N frames), FFX_PLAY_QUIT_PAD=1 (console without keyboard).
 
 mod direct_start;
+mod game_code;
 mod earlier;
 mod save_states;
 mod launcher;
@@ -21,6 +22,7 @@ mod engine;
 mod settings;
 mod ui_text;
 mod update;
+mod self_update;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -178,6 +180,7 @@ struct Sdl {
     f_gc_close: FnVoid1,
     f_gc_attached: FnRet1,
     f_quit: unsafe extern "C" fn(),
+    f_hide: FnVoid1,
     f_destroy_window: FnVoid1,
     f_size: FnSize,
     f_flags: FnFlags,
@@ -245,7 +248,7 @@ impl Sdl {
             let (ww, wh) = (log_w * scale, log_h * scale);
             let title = CString::new("Final Fantasy X").unwrap();
             if engine::gles() { engine::prepare_gles(&lib); }
-            let full_value = if std::env::var("FFX_PLAY_FULLSCREEN").map(|v| v == "1").unwrap_or(false) { SDL_WINDOW_FULLSCREEN_DESKTOP } else { 0 };
+            let full_value = if std::env::var("FFX_PLAY_FULLSCREEN").map_or(settings::choice().full_screen, |v| v == "1") { SDL_WINDOW_FULLSCREEN_DESKTOP } else { 0 };
             let gl = if engine::gles() { SDL_WINDOW_OPENGL } else if cfg!(target_os = "android") { SDL_WINDOW_VULKAN } else { 0 };
             // The native engine draws in the window itself; SDL only keeps the events.
             let win = create_window(title.as_ptr(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | full_value | gl);
@@ -299,6 +302,7 @@ impl Sdl {
                 f_gc_close: sym(&lib, b"SDL_GameControllerClose\0")?,
                 f_gc_attached: sym(&lib, b"SDL_GameControllerGetAttached\0")?,
                 f_quit: sym(&lib, b"SDL_Quit\0")?,
+                f_hide: sym(&lib, b"SDL_HideWindow\0")?,
                 f_destroy_window: sym(&lib, b"SDL_DestroyWindow\0")?,
                 f_size: sym(&lib, b"SDL_GetWindowSize\0")?,
                 f_flags: sym(&lib, b"SDL_GetWindowFlags\0")?,
@@ -522,6 +526,8 @@ impl Sdl {
         [l.max(0) as u32, h.max(0) as u32]
     }
 
+    fn hide(&self) { unsafe { (self.f_hide)(self.win) } }
+
     fn title(&self, text_value: &str) {
         if let Ok(t) = CString::new(text_value) { unsafe { (self.f_title)(self.win, t.as_ptr()) } }
     }
@@ -532,6 +538,8 @@ impl Sdl {
         unsafe {
             let full_value = (self.f_flags)(self.win) & SDL_WINDOW_FULLSCREEN_DESKTOP == SDL_WINDOW_FULLSCREEN_DESKTOP;
             (self.f_full_screen)(self.win, if full_value { 0 } else { SDL_WINDOW_FULLSCREEN_DESKTOP });
+            // Kept for the next start.
+            settings::rule(settings::Choice { full_screen: !full_value, ..settings::choice() });
         }
     }
 }
@@ -644,7 +652,8 @@ fn extract_language(iso: &str) -> i32 {
 
 fn fatal(msg: String) -> ! {
     eprintln!("PLAY error: {msg}");
-    box_error(&msg);
+    // A new version on trial ends at once: the previous one is put back.
+    if !self_update::on_trial() { box_error(&msg); }
     use std::io::Write as _;
     let _ = std::io::stdout().flush();
     unsafe { dry_output(2) }
@@ -663,7 +672,8 @@ fn box_error(msg: &str) {
     }
 }
 
-/// Trials: `FFX_MENU_TEST=<vbl>:<keys>` opens the menu at this VBL (H, B, G, D: arrows; f: picture without the menu).
+/// Trials: `FFX_MENU_TEST=<vbl>:<keys>` opens the menu at this VBL (H, B, G, D: arrows; f: picture without the menu;
+/// w: waits for the end of the download of an update).
 fn trial_menu(vbl: u64) -> Option<String> {
     static TRIAL: std::sync::LazyLock<Option<(u64, String)>> = std::sync::LazyLock::new(|| {
         let v = std::env::var("FFX_MENU_TEST").ok()?;
@@ -716,6 +726,10 @@ struct App {
     menu_request: bool,
     /// SELECT has been released since the last time: holding it opens the menu only once.
     select_free: bool,
+    /// An update was installed from the menu: the game starts again once closed.
+    restart: bool,
+    /// The first picture has been reported to the updater.
+    shown_once: bool,
 }
 
 impl App {
@@ -746,6 +760,8 @@ impl App {
             title_t: None, fps: None, measurements_value: Default::default(),
             menu_request: false,
             select_free: false,
+            restart: false,
+            shown_once: false,
             trigger: Default::default(),
             passage: Default::default(),
             quit_pad: std::env::var("FFX_PLAY_QUIT_PAD").map_or(false, |v| v == "1").then_some(0),
@@ -761,8 +777,11 @@ impl App {
         println!("PLAY exit requested vbl={vbl}");
         let _ = std::io::stdout().flush();
         // Whatever the driver does, the program hands the console back within three seconds.
+        static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(3));
+            // Closed in time, then waiting for the new version of an update: not to be cut.
+            if CLOSED.load(std::sync::atomic::Ordering::Relaxed) { return; }
             // SAFETY: immediate end of the process.
             unsafe { dry_output(0) }
         });
@@ -772,7 +791,15 @@ impl App {
         if engine::gles() { self.sdl = None; }
         println!("PLAY clean exit");
         let _ = std::io::stdout().flush();
-        save_states::relaunch();
+        if self.restart && !self_update::BY_HAND {
+            CLOSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Hidden and silent until the new version has shown a picture.
+            for v in &ps2_rt::iop::native_sound::VOLUMES { v.store(0, std::sync::atomic::Ordering::Relaxed); }
+            if let Some(s) = &self.sdl { s.hide(); }
+            self_update::restart();
+        } else {
+            save_states::relaunch();
+        }
         // SAFETY: immediate end of the process, without late destructors.
         unsafe { dry_output(0) }
     }
@@ -787,7 +814,11 @@ impl App {
         // Game picture without the menu, for the thumbnail of a save.
         let mut view_value = None;
         let mut redraw = true;
+        let mut update_seen = self_update::state();
         loop {
+            // The download shows its progress.
+            let update_state = self_update::state();
+            redraw |= std::mem::replace(&mut update_seen, update_state) != update_state;
             let mut buttons_value = Vec::new();
             quit_value |= sdl.poll(&mut buttons_value);
             let mut buttons = sdl.read_pad(&buttons_value);
@@ -809,6 +840,7 @@ impl App {
                         redraw = true;
                     }
                     menu::NextValue::QuitValue => quit_value = true,
+                    menu::NextValue::Install => if self_update::install() { (self.restart, quit_value) = (true, true); } else { redraw = true; },
                     menu::NextValue::Record(k) => { view_value = save_states::request_value(k); self.save_req = view_value.is_some(); open_value = false; redraw = true; }
                     menu::NextValue::Charge(p) => match save_states::choose(&p) {
                         Ok(()) => quit_value = true,
@@ -841,10 +873,12 @@ impl App {
         let mut menu = menu::Menu::new_value(true, 0, engine::front_screen().is_some());
         let mut view_value = None;
         for (n, t) in std::iter::once('.').chain(buttons_value.chars()).enumerate() {
+            while t == 'w' && matches!(self_update::state(), self_update::State::Downloading(_)) { std::thread::sleep(std::time::Duration::from_millis(50)); }
             match menu.button_value(match t { 'H' => BTN_TOP, 'B' => BTN_BOTTOM, 'G' => BTN_LEFT, 'D' => BTN_RIGHT, 'X' => BTN_CROSS, 'O' => BTN_ROUND, 'R' => BTN_R1, _ => 0 }) {
                 menu::NextValue::Record(k) => { view_value = save_states::request_value(k); self.save_req = view_value.is_some(); }
                 menu::NextValue::Measurement => menu.measurement = engine_value.measurement(vbl, &|| {}).unwrap_or_else(|e| e),
                 menu::NextValue::Charge(p) => match save_states::choose(&p) { Ok(()) => { self.sort(vbl); } Err(e) => eprintln!("STATES {}: {e}", p.display()) },
+                menu::NextValue::Install if self_update::install() => { self.restart = true; self.sort(vbl) }
                 _ => {}
             }
             menu.button_value(0);
@@ -948,6 +982,10 @@ impl App {
             .get_or_insert_with(|| engine::Thread::start_value(sdl.and_then(|s| engine::display_value(&s.lib, s.win))))
             .image(vbl, ppm, size_value, &speed, &pump);
         if let Err(e) = sending { fatal(format!("the graphics engine stopped: {e}. Update your graphics driver. To report the problem, keep logs (keep_logs=1 in openfayth.ini) and attach the last one.")); }
+        if !self.shown_once && self.engine_value.as_ref().is_some_and(|m| m.drawn() > 0) {
+            self.shown_once = true;
+            self_update::started();
+        }
         if let Some(buttons_value) = trial_menu(vbl) { self.trial_menu(vbl, &buttons_value); }
         if self.menu_request && finished {
             self.menu_request = false;
@@ -999,6 +1037,7 @@ impl Handle {
 }
 
 fn main() {
+    self_update::startup();
     if let Err(e) = direct_start::prepare() { fatal(e); }
     // FFX_DETERMINISTIC=1 (default off): reproducible test mode, logical VBlanks and not paced on the clock. Set
     // BEFORE the launcher and Ctx::new() (settings read only once).
@@ -1054,6 +1093,7 @@ fn main() {
     let budget_arg = if elf_from_file { args_game.get(1).cloned() } else { arg1.clone() };
     let elf = Elf::parse(&bytes).expect("invalid ELF");
 
+    game_code::load().unwrap_or_else(|e| fatal(e));
     let mut c = Ctx::new();
     engine::pose_ram(&c.ram);
     for s in &elf.sections {
@@ -1083,7 +1123,7 @@ fn main() {
 
     live_language::want(settings::choice().language);
     // Android asks from its own home screen; trials without a window never go on the internet.
-    if settings::choice().updates && (std::env::var_os("FFX_TEST_UPDATE").is_some() || !cfg!(target_os = "android") && std::env::var_os("FFX_PLAY_MAX_VBL").is_none()) { update::ask(|| ()); }
+    if settings::choice().updates && (std::env::var_os("FFX_TEST_UPDATE").is_some() || !cfg!(target_os = "android") && std::env::var_os("FFX_PLAY_MAX_VBL").is_none()) { update::ask(self_update::look); }
     *ps2_rt::frontend::EACH_VBLANK.lock().unwrap() = Some(live_language::tick);
     let entry = match std::env::var("FFX_SNAPSHOT_LOAD") {
         Ok(p) => match c.snapshot_load(&p) {

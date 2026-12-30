@@ -15,6 +15,7 @@ pub static DAMAGE: AtomicU16 = AtomicU16::new(100);
 pub static DEFENSE: AtomicU16 = AtomicU16::new(100);
 pub static AP: AtomicU16 = AtomicU16::new(100);
 pub static ENEMIES: AtomicU16 = AtomicU16::new(100);
+pub static ENEMY_HP: AtomicU16 = AtomicU16::new(100);
 
 pub const MS_BATTLE_ENCOUNT_EXE: u32 = 0x001a_e658;
 pub const MS_MENU_CHECK_LOOK: u32 = 0x001d_c100;
@@ -70,7 +71,7 @@ pub fn damage(c: &mut Ctx) {
     original(c, MS_CALC_DAMAGE_COMMAND);
     let value = c.u32(V0) as i32;
     if gauge != 1 || value <= 0 || !scaled(formula) { return; }
-    let percent = [DAMAGE.load(Relaxed), DEFENSE.load(Relaxed), ENEMIES.load(Relaxed)];
+    let percent = [DAMAGE.load(Relaxed), DEFENSE.load(Relaxed), ENEMIES.load(Relaxed), ENEMY_HP.load(Relaxed)];
     c.set32(V0, scale(value, monster(source), monster(target), percent) as u32);
 }
 
@@ -80,10 +81,10 @@ fn monster(number: u8) -> bool { (20..28).contains(&number) }
 /// Shares of the HP (Demi...) keep their meaning.
 fn scaled(formula: u32) -> bool { !matches!(formula, 5 | 8) }
 
-fn scale(value: i32, from_monster: bool, to_monster: bool, [damage, defense, enemies]: [u16; 3]) -> i32 {
+fn scale(value: i32, from_monster: bool, to_monster: bool, [damage, defense, strength, hp]: [u16; 4]) -> i32 {
     let (up, down) = match (from_monster, to_monster) {
-        (false, true) => (damage, enemies),
-        (true, false) => (enemies, defense),
+        (false, true) => (damage, hp),
+        (true, false) => (strength, defense),
         _ => return value,
     };
     (value as i64 * up as i64 / down.max(1) as i64).clamp(1, 9_999_999) as i32
@@ -96,11 +97,11 @@ mod tests {
     #[test]
     fn multipliers() {
         // Party on enemy, enemy on party, then two fighters of the same side.
-        assert_eq!(scale(100, false, true, [300, 200, 150]), 200);
-        assert_eq!(scale(100, true, false, [300, 200, 150]), 75);
-        assert_eq!(scale(100, true, true, [300, 200, 150]), 100);
-        assert_eq!(scale(100, false, false, [300, 200, 150]), 100);
-        assert_eq!(scale(1, true, false, [100, 1000, 100]), 1);
+        assert_eq!(scale(100, false, true, [300, 200, 150, 600]), 50);
+        assert_eq!(scale(100, true, false, [300, 200, 150, 600]), 75);
+        assert_eq!(scale(100, true, true, [300, 200, 150, 600]), 100);
+        assert_eq!(scale(100, false, false, [300, 200, 150, 600]), 100);
+        assert_eq!(scale(1, true, false, [100, 1000, 100, 100]), 1);
         assert!(scaled(1) && !scaled(8) && monster(20) && !monster(17));
     }
 }

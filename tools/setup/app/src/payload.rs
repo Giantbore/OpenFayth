@@ -1,7 +1,8 @@
 //! The payload: a `.tar.xz` appended to the setup program, followed by a trailer of 56 bytes
 //! (magic, offset, length, SHA-256 of the archive).
 //!
-//! Content: `src/` (the sources of the game), `vendor/` (its Rust libraries), `rust/`, `zig/`, `sdl2/`, `licences/`.
+//! Content: first `quick/` (all that replacing the engine needs: `engines/<target>/`, `sdl2/`, `licences/`, `android/`),
+//! then `src/` (the sources of the game code library), `rust/`, `zig/`.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -71,6 +72,9 @@ impl<W: Write> Write for Hashing<W> {
     }
 }
 
+/// The folder put first in the archive, so that it can be unpacked alone.
+pub const QUICK: &str = "quick";
+
 /// Writes `out`: a copy of `program`, then the folder `content` compressed, then the trailer.
 pub fn append(program: &Path, content: &Path, out: &Path, level: u32) -> io::Result<u64> {
     if trailer(program)?.is_some() {
@@ -80,11 +84,20 @@ pub fn append(program: &Path, content: &Path, out: &Path, level: u32) -> io::Res
     let mut file = fs::OpenOptions::new().append(true).open(out)?;
     let offset = file.metadata()?.len();
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) as u32;
-    let stream = liblzma::stream::MtStreamBuilder::new().preset(level).threads(threads).encoder().map_err(io::Error::other)?;
+    let stream = liblzma::stream::MtStreamBuilder::new().preset(level).threads(threads).check(liblzma::stream::Check::Crc64).encoder().map_err(io::Error::other)?;
     let hashing = Hashing { inner: &mut file, hash: Sha256::new(), count: 0 };
     let mut archive = tar::Builder::new(liblzma::write::XzEncoder::new_stream(hashing, stream));
     archive.follow_symlinks(false);
-    archive.append_dir_all(".", content)?;
+    let mut names: Vec<_> = fs::read_dir(content)?.map(|e| e.map(|e| e.file_name())).collect::<io::Result<_>>()?;
+    names.sort_by_key(|n| (n != QUICK, n.clone()));
+    for name in names {
+        let path = content.join(&name);
+        if path.is_dir() {
+            archive.append_dir_all(&name, path)?;
+        } else {
+            archive.append_path_with_name(path, &name)?;
+        }
+    }
     let hashing = archive.into_inner()?.finish()?;
     let (length, sha256) = (hashing.count, hashing.hash.finalize());
     file.write_all(MAGIC)?;
@@ -116,6 +129,30 @@ impl<R: Read> Read for Reading<'_, R> {
     }
 }
 
+/// Unpacks only the folder `QUICK`, without reading the rest of the payload: the xz checksums of the blocks read
+/// stand for the SHA-256 of the whole.
+pub fn extract_quick(program: &Path, t: &Trailer, folder: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> io::Result<()> {
+    let mut file = File::open(program)?;
+    file.seek(SeekFrom::Start(t.offset))?;
+    let mut hash = Sha256::new();
+    let reading = Reading { inner: file.take(t.length), hash: &mut hash, count: 0, total: t.length, cancel, progress };
+    let mut archive = tar::Archive::new(liblzma::read::XzDecoder::new(reading));
+    fs::create_dir_all(folder)?;
+    let mut found = false;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if !entry.path()?.starts_with(QUICK) {
+            break;
+        }
+        entry.unpack_in(folder)?;
+        found = true;
+    }
+    if !found {
+        return Err(io::Error::other("the program file is damaged: download it again"));
+    }
+    Ok(())
+}
+
 /// Unpacks the payload of `program` into `folder`, checking its SHA-256.
 pub fn extract(program: &Path, t: &Trailer, folder: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> io::Result<()> {
     let mut file = File::open(program)?;
@@ -145,6 +182,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("content/sub folder")).unwrap();
         fs::write(root.join("content/sub folder/a"), vec![7; 100_000]).unwrap();
+        fs::create_dir_all(root.join("content/quick")).unwrap();
+        fs::write(root.join("content/quick/q"), b"q").unwrap();
         fs::write(root.join("program"), b"program").unwrap();
         append(&root.join("program"), &root.join("content"), &root.join("packed"), 1).unwrap();
         assert!(trailer(&root.join("program")).unwrap().is_none());
@@ -153,6 +192,9 @@ mod tests {
         let no = AtomicBool::new(false);
         extract(&root.join("packed"), &t, &root.join("out"), &no, &mut |_| {}).unwrap();
         assert_eq!(fs::read(root.join("out/sub folder/a")).unwrap(), vec![7; 100_000]);
+        extract_quick(&root.join("packed"), &t, &root.join("quickly"), &no, &mut |_| {}).unwrap();
+        assert_eq!(fs::read(root.join("quickly/quick/q")).unwrap(), b"q");
+        assert!(!root.join("quickly/sub folder").exists());
         let mut bad = t;
         bad.sha256[0] ^= 1;
         assert!(extract(&root.join("packed"), &bad, &root.join("out2"), &no, &mut |_| {}).is_err());

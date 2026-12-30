@@ -30,7 +30,7 @@ That's all. There is nothing else to install.
   skipping cutscenes, save states...
 - **HD characters, straight from your disc**: *Mods > Detailed models* gives Tidus, Yuna, Auron, Kimahri, Wakka, Lulu and Rikku the detailed
   models of the cutscenes everywhere, in exploration and in battle. Nothing to download, off by default.
-- **Easier or harder**: *Mods* also has the enemy difficulty, and multipliers for the damage dealt, the party's defense and the AP
+- **Easier or harder**: *Mods* also has the strength and the HP of the enemies, and multipliers for the damage dealt, the party's defense and the AP
   earned. All off by default.
 - Save with the game's own save spheres. Save states are handy, but may stop working in a later version.
 
@@ -50,7 +50,9 @@ fails, open an [issue](../../issues) with the file `setup-log.txt`.
 **The game does not start on Windows.** Update your graphics driver: the game needs Vulkan.
 
 **Does it use the internet?** Only to see whether a newer version exists: at the start, it reads the number of the latest release on
-GitHub. Nothing about you or the game is sent, and nothing is installed by itself. In the game, *Interface > Check for updates* turns it off
+GitHub. Nothing about you or the game is sent, and nothing is installed by itself. On Windows, Linux, handhelds and Android, when the new version
+allows it, the menu (on Android, the first screen) offers *Update to …*: it downloads the program from GitHub only when you say yes, and the previous one is put back if
+the new one does not start. In the game, *Interface > Check for updates* turns it off
 (on Android, *Settings* in the app).
 
 **Is it finished?** No, it is a beta. Most of the game runs, but nobody has checked it from beginning to end yet. Save often.
@@ -75,7 +77,7 @@ left, by priority), [docs/architecture.md](docs/architecture.md) (how it fits to
 
 ### How it works
 
-The game's program is translated once from your disc into Rust (static recompilation), then compiled with a small runtime. Everything you see is
+The game's program is translated once from your disc into Rust (static recompilation) and compiled; the program that runs it comes already compiled. Everything you see is
 drawn by a new Vulkan / OpenGL ES engine that reads the models, textures and maps from the disc image: the console's graphics chip is
 not imitated.
 

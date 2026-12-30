@@ -15,7 +15,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 
-use crate::Ctx;
+use crate::{Ctx, OptAddr};
 
 pub const PRIO_COUNT: usize = 128;
 pub const MAIN_ID: i32 = 1;
@@ -84,8 +84,8 @@ pub struct Regs {
     fpr: [u32; 32],
     fcr31: u32,
     sa: u32,
-    entry_pc: Option<u32>,
-    jump: Option<u32>,
+    entry_pc: OptAddr,
+    jump: OptAddr,
     pc: u32,
 }
 
@@ -522,8 +522,8 @@ impl Ctx {
         self.fpr = [0u32; 32];
         self.fcr31 = 0;
         self.sa = 0;
-        self.entry_pc = None;
-        self.jump = None;
+        self.entry_pc = OptAddr::None;
+        self.jump = OptAddr::None;
         self.pc = entry;
         self.set32(4, arg);
         self.set32(28, gp);

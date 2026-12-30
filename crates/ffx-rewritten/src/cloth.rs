@@ -72,7 +72,7 @@ fn xyz(computation: Vector, guard_value: Vector) -> Vector {
 #[inline(always)]
 fn stems(c: &mut Ctx, shape: Variant) {
     let Variant { limit_value, pin, .. } = shape;
-    c.entry_pc = None;
+    c.entry_pc = ps2_rt::OptAddr::None;
     if !c.tick_front(shape.input, 1) {
         return return_value(c);
     }
@@ -500,7 +500,7 @@ impl Step {
 
 /// `Sg_ClothStep(chr)`.
 fn cloth_step(c: &mut Ctx) {
-    c.entry_pc = None;
+    c.entry_pc = ps2_rt::OptAddr::None;
     // Failure of a control point: control is handed back as the original does (current `jr ra`).
     let _ = step(c);
     return_value(c)

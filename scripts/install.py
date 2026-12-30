@@ -53,12 +53,19 @@ def main():
     if a.jobs:
         build += ["-j", a.jobs]
     run(build, env)
+    # The translated game is a library of its own, which the program loads.
+    library = ["cargo", "build", "--release", "--manifest-path", ROOT / "game" / "generated" / "Cargo.toml", "-p", "game-code", *offline]
+    library += build[build.index(ROOT / "game" / "Cargo.toml") + 3 + len(offline):]
+    run(library, env)
 
     built = Path(env.get("CARGO_TARGET_DIR", ROOT / "game" / "target"))
+    built_library = Path(env.get("CARGO_TARGET_DIR", ROOT / "game" / "generated" / "target"))
     exe = "ffx-play.exe" if target == "windows" else "ffx-play"
     out = ROOT / "dist" / target
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy2(built / (triple or "") / "release" / exe, out / (exe if target == "handheld" else exe.replace("ffx-play", "OpenFayth")))
+    name = "game_code.dll" if target == "windows" else "libgame_code.so"
+    shutil.copy2(built_library / (triple or "") / "release" / name, out / name)
     if target == "windows":
         if a.sdl2:
             shutil.copy2(a.sdl2, out / "SDL2.dll")
