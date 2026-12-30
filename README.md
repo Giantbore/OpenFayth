@@ -1,15 +1,15 @@
 # OpenFayth
 
-Play **Final Fantasy X** (PlayStation 2, European version) as a real program on **Windows, Linux, Linux handhelds and Android**. No emulator.
+Play **Final Fantasy X** (PlayStation 2, European version) as a real program on **Windows, Linux, Linux handhelds, Android and, in beta, macOS**. No emulator.
 
 **You need your own disc.** Nothing from the game is included here: OpenFayth builds the game on *your* computer, from *your* disc image.
 
 ## Play in 4 steps
 
-1. **Download OpenFayth Setup** from the [releases page](../../releases): the `windows` file or the `linux` file.
+1. **Download OpenFayth Setup** from the [releases page](../../releases): the `windows`, `linux` or `macos` file.
    *(Windows shows a warning because the program is not signed: click* More info*, then* Run anyway*.)*
 2. **Open it and choose your disc image** (`.iso`).
-3. **Choose where you want to play**: Windows, Linux, Linux handheld or Android.
+3. **Choose where you want to play**: Windows, Linux, macOS, Linux handheld or Android.
 4. **Click "Create my game"** and take a break: 20 to 40 minutes, more on a slow computer. Then click **Play**.
 
 That's all. There is nothing else to install.
@@ -20,6 +20,7 @@ That's all. There is nothing else to install.
 |---|---|
 | **Windows** | double-click `OpenFayth.exe` |
 | **Linux** | double-click `OpenFayth` |
+| **Mac** (Apple chip, beta) | double-click `OpenFayth`; the first time, macOS refuses: *System Settings > Privacy & Security > Open Anyway* |
 | **Android** | copy `OpenFayth.apk` and your disc image to the phone, open the APK, choose the disc image, then **Play** |
 | **Linux handheld** (ARM) | copy the folder to the memory card, start `launch.sh` |
 
@@ -32,7 +33,7 @@ That's all. There is nothing else to install.
   models of the cutscenes everywhere, in exploration and in battle. Nothing to download, off by default.
 - **Easier or harder**: *Mods* also has the strength and the HP of the enemies, and multipliers for the damage dealt and the party's defense.
   All off by default.
-- **Less grind**: *Mods > Cheats* has more gil and AP, an invincible party, unlimited MP, overdrives always ready, and shortcuts for the lightning bolts,
+- **Less grind**: *Mods > Cheats* has more gil and AP, an invincible party, unlimited MP, overdrives always ready, Al Bhed translated, and shortcuts for the lightning bolts,
   the butterflies, the chocobo race and Wakka's blitzball prizes. All off by default.
 - **Captured monsters**: *Mods > Captured monsters* shows, place by place, how many of each you have, and what the Monster Arena still needs.
 - Save with the game's own save spheres. Save states are handy, but may stop working in a later version.
@@ -109,6 +110,7 @@ not imitated.
 |---|---|---|
 | Windows x86-64 | Vulkan | played by the authors (cross-compiled from Linux) |
 | Linux x86-64 | Vulkan, OpenGL ES | used for development, mostly with a software graphics driver |
+| macOS (Apple chip) | Metal | beta: built and shaders tested on GitHub's Macs, **not played yet**; testers wanted |
 | Linux handheld (ARM64) | OpenGL ES | played by the authors at the game's normal speed |
 | Android (ARM64) | OpenGL ES, Vulkan | experimental, tried by the authors on one phone, with both OpenGL ES and Vulkan |
 | anything else | | not tested |
