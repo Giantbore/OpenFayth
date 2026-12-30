@@ -256,7 +256,9 @@ fn folders() -> Vec<PathBuf> {
 /// At startup: opens the voice file; failing that, if the Japanese ISO is next to the game, builds it without stopping.
 pub fn prepare() {
     let force = std::env::var_os("FFX_VOICE_JA").map(PathBuf::from);
-    for f in force.iter().cloned().chain(folders().into_iter().map(|d| d.join(NAME))) {
+    // Whatever its name: the first bytes tell what the file is.
+    let renamed = crate::files_with(&folders(), "bin").into_iter().filter(|f| { let mut m = [0; 8]; File::open(f).and_then(|mut f| f.read_exact(&mut m)).is_ok() && m == *MARK });
+    for f in force.iter().cloned().chain(folders().into_iter().map(|d| d.join(NAME))).chain(renamed) {
         match Voice::open_data(&f) {
             Ok(v) => { eprintln!("VOICES Japanese: {}", f.display()); *VOICE.lock().unwrap() = Some(v); return; }
             Err(e) if e.kind() == ErrorKind::NotFound => {}

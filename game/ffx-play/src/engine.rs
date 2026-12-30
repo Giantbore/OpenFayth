@@ -259,10 +259,11 @@ impl Tracking2 {
             blend_value: interface::BlendInterface::Alpha, slice_value: interface::FULL_SCREEN, sharp_edges: false, depth_value: (0.0, false), fixed: false }
     }
 
-    /// Title screen: a newer version exists, or an update did not work.
-    fn update(&mut self, file: &mut File2d) -> Option<ElementInterface> {
+    /// First logo and title screen: a newer version exists, or an update did not work. `logo`: strength of the first logo.
+    /// `fps`: the text of a corner, if any.
+    fn update(&mut self, logo: Option<f32>, fps: Option<&ElementInterface>, file: &mut File2d) -> Option<ElementInterface> {
         let text = crate::self_update::notice()?;
-        if front_screen() != Some(Front::Title) { return None; }
+        let strength = if front_screen() == Some(Front::Title) { 1.0 } else { logo? };
         if self.update.as_ref().is_none_or(|u| u.0 != text) {
             let atlas = match &self.update { Some(u) => u.1, None => self.after.reserve() };
             let image = settings::image_notice(&text);
@@ -271,23 +272,31 @@ impl Tracking2 {
             self.update = Some((text, atlas, width));
         }
         let (atlas, width) = self.update.as_ref().map(|u| (u.1, u.2))?;
-        let (g, d, y, b) = (256.0 - width / 2.0, 256.0 + width / 2.0, 4.0, 23.6);
-        Some(ElementInterface { atlas, corners: [[g, y], [d, y], [g, b], [d, b]], uv: [0.0, 0.0, 1.0, 1.0], colors: [[128, 128, 128, 64]; 4],
+        // White logo: under the drawing, where the eye is. Title screen: at the top, away from its texts.
+        let y = if logo.is_some() { 300.0 } else { 4.0 };
+        // On the title screen, away from the text of a corner too: 4:3 has no room for both on the same side.
+        let g = match fps.map(|f| f.corners[0][0] < 256.0) { Some(left) if logo.is_none() => if left { 506.0 - width } else { 6.0 }, _ => 256.0 - width / 2.0 };
+        let (d, b) = (g + width, y + 19.6);
+        Some(ElementInterface { atlas, corners: [[g, y], [d, y], [g, b], [d, b]], uv: [0.0, 0.0, 1.0, 1.0], colors: [[128, 128, 128, (strength * 64.0) as u8]; 4],
             blend_value: interface::BlendInterface::Alpha, slice_value: interface::FULL_SCREEN, sharp_edges: false, depth_value: (0.0, false), fixed: false })
     }
 
-    /// During the first logo: how to open the menu, at the bottom of the screen. It fades in and out with the logo.
-    fn hint(&mut self, ram: &[u8], logo: bool, file: &mut File2d) -> Option<ElementInterface> {
+    /// Strength (0 to 1) of the first logo, which fades in and out; `None` away from it. `drawn`: the game draws something.
+    fn first_logo(&mut self, ram: &[u8], drawn: bool) -> Option<f32> {
         /// The Square logo appears about a second after the first drawing of the logos, and stays about six seconds.
         const START: f32 = 55.0;
         const DURATION: f32 = 305.0;
         const FADE: f32 = 25.0;
         if word_value(ram, PLACE_WORD) & 0xffff != PLACE_LOGOS { self.hint.0 = None; return None; }
         let now = word_value(ram, 0x0078_b110);
-        if self.hint.0.is_none() && logo { self.hint.0 = Some(now); }
+        if self.hint.0.is_none() && drawn { self.hint.0 = Some(now); }
         let t = now.wrapping_sub(self.hint.0?) as f32 - START;
         let strength = (t / FADE).min((DURATION - t) / FADE).min(1.0);
-        if strength <= 0.0 { return None; }
+        (strength > 0.0).then_some(strength)
+    }
+
+    /// During the first logo: how to open the menu, at the bottom of the screen.
+    fn hint(&mut self, strength: f32, file: &mut File2d) -> Option<ElementInterface> {
         let keyboard = KEYBOARD_ONLY.load(Ordering::Relaxed);
         let atlas = match self.hint.1 { Some(n) => n, None => self.after.reserve() };
         self.hint.1 = Some(atlas);
@@ -370,9 +379,9 @@ fn reading(tracking: &mut Tracking2, characters_value: &mut TrackingCharacters, 
     let announce = crate::save_states::message();
     let corner = if announce.is_some() { choice.fps.max(1) } else { choice.fps };
     let fps = (corner != 0).then(|| tracking.fps(announce.as_deref().unwrap_or(speed), corner, &mut texts));
-    let logo = !texts.quads.is_empty() || !backgrounds.quads.is_empty();
-    let hint = if choice.menu_hint { tracking.hint(ram, logo, &mut texts) } else { None };
-    let update = if choice.updates { tracking.update(&mut texts) } else { None };
+    let logo = tracking.first_logo(ram, !texts.quads.is_empty() || !backgrounds.quads.is_empty());
+    let hint = logo.filter(|_| choice.menu_hint).and_then(|s| tracking.hint(s, &mut texts));
+    let update = if choice.updates { tracking.update(logo, fps.as_ref(), &mut texts) } else { None };
     let fps = [fps, hint, update];
     Some(ImageState { battle: ram[BATTLE_STATE] != 0 || ram[REQUEST_BATTLE] != 0, wide_value, framing, fps, freeze: scene_frozen(), floors: ffx_rewritten::engine_hooks::floors_effects(), photo_effects: ffx_rewritten::engine_hooks::photo_effects_image(), photo, backgrounds, texts, video, scene_3d, characters_value: characters::reading(ram, characters_value), id_map: map::file_from_ram(ram).unwrap_or(0), view_value: ambience::from_ram(ram), background: ambience::background_from_ram(ram), scenery_value: ambience::state_from_ram(ram, &ChunksMap::default()), sprites: { let mut s = ffx_rewritten::engine_hooks::with_last(|d| effects::read_sprites_with(ram, d)); s.extend(ffx_rewritten::engine_hooks::weather_image()); s }, halos: ffx_rewritten::engine_hooks::halos_image(), sorts, textures_sorts, gradients, layers: ffx_rewritten::engine_hooks::with_spells(compose::layers), images_sorts, rolls: ffx_rewritten::engine_hooks::rolls_image(), sphere_grid_value, post: if filters.is_some() { ParametersPost::from_ram(ram) } else { ParametersPost::default() }, waves: ParamWaves::from_ram(ram), mists: { let mut b = ripples::read_mist(ram); b.extend(ffx_rewritten::engine_hooks::refractions_map()); b }, film: tracking.film.reading(ram) })
 }
@@ -826,6 +835,8 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
     let (mut filters, mut filtered) = (Post::new_value(&engine_value, ffx_engine::FORMAT), target_value(&engine_value, false, choice.lines_value));
     // Settings menu: its layer and the composed picture, created at the first opening.
     let mut menu_layer: Option<(Interface, InternalTarget)> = None;
+    // 16:9 screen made around a 4:3 picture.
+    let mut whole: Option<InternalTarget> = None;
     let mut shadows_value: Option<ffx_engine::shadows::Shadows> = None;
     let mut waves = Waves::new_value(&engine_value);
     let mut film = ReaderFilm::default();
@@ -870,7 +881,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         let mut d = match request_value {
             Request::Draw(d) => d,
             Request::WaitValue(r) => { engine_value.device.poll(wgpu::Maintain::Wait); let _ = r.send((cpu, images)); continue; }
-            Request::Reading(f) => { write_screen(&engine_value, &mut filters, if last_filtered { &filtered } else { &scene }, post.widen, f); continue; }
+            Request::Reading(f) => { write_screen(&engine_value, &mut filters, if let Some(screen) = &whole { screen } else if last_filtered { &filtered } else { &scene }, post.widen, f); continue; }
         };
         if let Some(m) = d.state_value.sphere_grid_value.as_mut().and_then(|s| s.1.take()) { memory_sphere_grid = Some(m); }
         // Scene frozen by the game. It kept a photo of it in GS memory; here it is taken on the GPU (fade to the menu) or
@@ -881,7 +892,8 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         let (mut put_back, mut fps) = (None, std::mem::take(&mut d.state_value.fps));
         match (freeze, kept.take()) {
             (Some([opacity, light]), Some(g)) if opacity >= 128 => {
-                let new_here = std::mem::replace(&mut d.state_value, g);
+                let mut new_here = std::mem::replace(&mut d.state_value, g);
+                send_again(&mut d.state_value.characters_value, &mut new_here.characters_value);
                 put_back = Some((d.state_value.texts.quads.len(), d.state_value.texts.filters, d.state_value.post.clone()));
                 d.state_value.texts.filters = d.state_value.texts.quads.len();
                 d.state_value.texts.quads.extend(new_here.texts.quads);
@@ -923,19 +935,22 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         choice = wanted;
         // FPS: at the edge of the displayed picture, which overflows the interface in 16:9. Removed before keeping the scene: a pause
         // redraws others.
-        if let (Some(q), true) = (&mut fps[0], choice.wide_value) {
+        if let (Some(q), true) = (&mut fps[0], d.choice.wide_value) {
             let edge = (ffx_engine::WIDTH_169 as f32 - 512.0) / 2.0 * if q.corners[0][0] < 256.0 { -1.0 } else { 1.0 };
             for c in &mut q.corners { c[0] += edge; }
         }
-        let on_top = fps.iter().flatten().count();
-        d.state_value.texts.quads.extend(fps.into_iter().flatten());
+        // 4:3 picture on a 16:9 screen: these wait for the whole screen (`whole`), below.
+        let widened = d.choice.wide_value && !choice.wide_value;
+        let corners: Vec<ElementInterface> = fps.into_iter().flatten().collect();
+        let on_top = if widened { 0 } else { corners.len() };
+        if !widened { d.state_value.texts.quads.extend(&corners); }
         post.smooth = choice.smooth;
         (post.fsr, filters.fsr) = (choice.fsr, choice.fsr);
         // Painted scenery, film or title screen: 4:3 picture, whose sides are filled to keep a 16:9 screen.
-        post.widen = d.choice.wide_value && !choice.wide_value;
+        post.widen = widened;
         post.title = match front_screen() { Some(Front::Title) => 1, Some(Front::Logos) => 2, None => 0 };
         filters.title = post.title;
-        let aspect = if choice.wide_value { 16.0 / 9.0 } else { 4.0 / 3.0 };
+        let mut aspect = if choice.wide_value { 16.0 / 9.0 } else { 4.0 / 3.0 };
         if current_value.as_ref().map(|c| c.0) != Some(d.state_value.id_map) {
             let t = std::time::Instant::now();
             let c = match charge(&mut iso, &mut advance_value, &engine_value, &anime, &common_value, &d.state_value) { Ok(c) => Some(c), Err(e) => { eprintln!("ENGINE map {} vbl {}: {e}", d.state_value.id_map, d.vbl); None } };
@@ -1194,20 +1209,37 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         // The blurs mix the previous picture: only kept while one of them is active.
         // Only the game's own pictures are kept: an in-between one mixes with the game picture before it.
         if d.between {} else if blur || blur_spells || previous_mist { filters.remember(&engine_value, final_value); } else { filters.previous_forget(); }
-        post.sides_from = d.menu.is_some().then(|| final_value.view_value.clone());
+        // 4:3 picture on a 16:9 screen, with something over it: the whole screen is made first, then the settings menu and
+        // the texts of the corners take their places on it like anywhere else in the game.
+        let final_value = if post.widen && (d.menu.is_some() || !corners.is_empty()) {
+            let k = choice.lines_value.max(720);
+            if whole.as_ref().is_none_or(|c| [c.width_value, c.height_value] != settings::size_value(true, k)) { whole = Some(target_value(&engine_value, true, k)); }
+            let screen = whole.as_ref().unwrap();
+            (filters.widen, filters.smooth) = (true, choice.smooth);
+            filters.apply(&engine_value, final_value, &ParametersPost { aspect: 4.0 / 3.0, ..Default::default() }, &screen.view_value, [screen.width_value, screen.height_value]);
+            (filters.widen, filters.smooth, post.widen, post.smooth) = (false, false, false, false);
+            aspect = 16.0 / 9.0;
+            ffx_engine::rule_wide(true);
+            if !corners.is_empty() {
+                texts.0.prepare(&engine_value, &corners);
+                engine_value.per_over(&screen.view_value, &screen.depth_value, |p| { texts.0.draw_value(p); });
+            }
+            screen
+        } else { whole = None; final_value };
+        let wide_screen = choice.wide_value || whole.is_some();
         let final_value = if let Some(image) = &d.menu {
             let k = choice.lines_value.max(720);
-            if menu_layer.as_ref().is_some_and(|c| [c.1.width_value, c.1.height_value] != settings::size_value(choice.wide_value, k)) { menu_layer = None; }
+            if menu_layer.as_ref().is_some_and(|c| [c.1.width_value, c.1.height_value] != settings::size_value(wide_screen, k)) { menu_layer = None; }
             let (layer_value, composed) = menu_layer.get_or_insert_with(|| {
                 let mut i = Interface::new_data(&engine_value);
                 i.add_atlas(&engine_value, image);
-                (i, target_value(&engine_value, choice.wide_value, k))
+                (i, target_value(&engine_value, wide_screen, k))
             });
             layer_value.replace_atlas(&engine_value, 1, image);
             layer_value.prepare(&engine_value, &[ElementInterface { atlas: 1, corners: [[0.0, 0.0], [512.0, 0.0], [0.0, 416.0], [512.0, 416.0]], uv: [0.0, 0.0, 1.0, 1.0], colors: [[128, 128, 128, if image.rgba[3] == 255 { 128 } else { 64 }]; 4],
                 blend_value: interface::BlendInterface::Alpha, slice_value: interface::FULL_SCREEN, sharp_edges: false, depth_value: (0.0, false), fixed: false }]);
             // Outlines smoothed here, and not at presentation: the menu text stays sharp.
-            (filters.smooth, post.smooth) = (choice.smooth, false);
+            (filters.smooth, post.smooth) = (choice.smooth && whole.is_none(), false);
             filters.apply(&engine_value, final_value, &ParametersPost { aspect: fill_value(final_value, composed), ..Default::default() }, &composed.view_value, [composed.width_value, composed.height_value]);
             filters.smooth = false;
             engine_value.per_over(&composed.view_value, &composed.depth_value, |p| { layer_value.draw_value(p); });
@@ -1254,9 +1286,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         // About every 20 s: enough to judge the speed of the engine in the user's log.
         if images % 500 == 0 { eprintln!("ENGINE frames={images} skipped={} cpu_per_frame={:.2}ms", progress.skipped.load(Ordering::Relaxed), cpu.as_secs_f64() * 1e3 / images as f64); }
         if let Some(f) = d.ppm {
-            filters.sides_from = post.sides_from.take();
             write_screen(&engine_value, &mut filters, final_value, post.widen, f);
-            filters.sides_from = None;
         }
         // Whole frozen scene: photo of the fade that may follow.
         if put_back.is_some() && freeze.is_some_and(|f| f[1] >= 128) { filters.capture(&engine_value, final_value); }
@@ -1526,6 +1556,23 @@ fn alone(i: &Image) -> Option<&'static str> {
 /// Two pictures of the same scene.
 fn joinable(a: &ImageState, b: &ImageState) -> bool {
     b.textures_sorts.is_none() && a.id_map == b.id_map && a.framing == b.framing && a.wide_value == b.wide_value && a.battle == b.battle && a.scenery_value.scenery_off == b.scenery_value.scenery_off
+}
+
+/// Frozen scene redrawn from the kept picture: models and textures are sent only once, those of the new picture must
+/// not be lost with it. Same actors on both sides: they also take their new look (option changed during the pause).
+fn send_again(kept: &mut CharactersState, new: &mut CharactersState) {
+    if kept.camera == new.camera && kept.instances.iter().map(|i| i.actor).eq(new.instances.iter().map(|i| i.actor)) {
+        kept.instances = std::mem::take(&mut new.instances);
+        kept.models_freed = std::mem::take(&mut new.models_freed);
+        kept.textures_freed = std::mem::take(&mut new.textures_freed);
+    } else {
+        // The kept actors still use what the new picture frees: it stays in memory.
+        kept.models_freed.clear();
+        kept.textures_freed.clear();
+    }
+    kept.new_models = std::mem::take(&mut new.new_models);
+    kept.textures_new = std::mem::take(&mut new.textures_new);
+    kept.texture_reflection = new.texture_reflection.take();
 }
 
 /// Copy of a picture to draw: what is only done once (sends, floors, photos) leaves the original.

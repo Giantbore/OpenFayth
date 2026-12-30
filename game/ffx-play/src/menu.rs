@@ -20,10 +20,50 @@ const STEP: usize = 50;
 const VISIBLE: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Tab { Part, States, Graphics, Interface, Audio, Mods, Commands }
+enum Tab { Part, States, Graphics, Interface, Audio, Mods, Commands, Update }
+
+/// Lines of the same family, folded under one line. One family is open at a time.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Group { Quality, Shadows, Font, Difficulty, Abilities, Tempo }
+
+impl Group {
+    fn lines(self) -> Vec<Line> {
+        use Line::*;
+        match self {
+            Group::Quality => vec![Outlines, Textures, Fsr, Pack],
+            Group::Shadows if choice().shadows_value => vec![Shadows, ShadowsOnCharacters, ShadowsCharacters, ShadowsScenery, ShadowsForce],
+            Group::Shadows => vec![Shadows],
+            Group::Font => (0..3).map(FontScope).collect(),
+            Group::Difficulty => vec![Enemies, EnemyHp, Damage, Defense, Encounters, Sensor],
+            Group::Abilities => vec![Ap, ApAll],
+            Group::Tempo => vec![Speed, Buttons, Skip],
+        }
+    }
+
+    /// What the closed line says: what differs from the original game.
+    fn summary(self) -> String {
+        let (c, none) = (choice(), Mods::NONE);
+        let on = |v: bool| pick(if v { ["Oui", "Yes", "Ja", "Sì", "Sí"] } else { ["Non", "No", "Nein", "No", "No"] }).to_string();
+        let changed = match self {
+            Group::Quality => return String::new(),
+            Group::Shadows => return on(c.shadows_value),
+            Group::Font => return format!("{} / 3", c.font_scope.iter().filter(|v| **v).count()),
+            Group::Difficulty => [c.mods.enemies != none.enemies, c.mods.enemy_hp != none.enemy_hp, c.mods.damage != none.damage, c.mods.defense != none.defense, c.mods.encounters != none.encounters, c.mods.sensor].iter().filter(|v| **v).count(),
+            Group::Abilities => [c.mods.ap != none.ap, c.mods.ap_all].iter().filter(|v| **v).count(),
+            Group::Tempo => [c.mods.speed != none.speed, c.mods.skip_value].iter().filter(|v| **v).count(),
+        };
+        match changed {
+            0 => pick(["Origine", "Original", "Original", "Originale", "Original"]).into(),
+            1 => pick(["1 modifié", "1 changed", "1 geändert", "1 modificato", "1 cambiado"]).into(),
+            n => pick(["{n} modifiés", "{n} changed", "{n} geändert", "{n} modificati", "{n} cambiados"]).replace("{n}", &n.to_string()),
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Debug)]
 enum Line {
+    /// Family of lines, open or closed.
+    Family(Group),
     Resume, FastSave, ChargeFast, Quit,
     /// Download of a newer version, then its installation.
     Update,
@@ -92,6 +132,8 @@ fn icon(b: &mut [u8], tab: Tab, x: usize, y: usize, c: [u8; 4]) {
         Tab::Audio => for (k, h) in [8, 14, 20, 12, 6].into_iter().enumerate() { bar(1 + 4 * k, 11 - h / 2, 3, h, 1.0); },
         // Four tiles.
         Tab::Mods => for k in 0..4 { bar(1 + 11 * (k % 2), 1 + 11 * (k / 2), 9, 9, 2.0); },
+        // An arrow down to a tray.
+        Tab::Update => { bar(9, 1, 4, 8, 0.0); for k in 0..5 { bar(5 + k, 8 + k, 12 - 2 * k, 2, 0.0); } bar(2, 17, 18, 3, 1.0); }
         // A directional cross.
         Tab::Commands => { bar(8, 1, 6, 20, 2.0); bar(1, 8, 20, 6, 2.0); }
     }
@@ -107,6 +149,8 @@ pub struct Menu {
     title: bool,
     /// Chosen line; `None`: the choice is still on the tabs.
     here_value: Option<usize>,
+    /// Family whose lines are shown.
+    open: Option<Group>,
     first_data: usize, before_value: u16,
     /// Turns since the press: a held arrow repeats.
     held_value: u32,
@@ -125,41 +169,57 @@ pub struct Menu {
 impl Menu {
     /// `window`: full screen makes sense (computer). `before_value`: buttons already pressed, to ignore until their release.
     pub fn new_value(window: bool, before_value: u16, title: bool) -> Menu {
-        Menu { window, title, tab_value: 0, here_value: Some(0), first_data: 0, before_value, held_value: 0, action: 0, confirm: false, entry_value: None, measurement: String::new(), states: save_states::list_value(), pcsx2: save_states::pcsx2_list(), preview: None }
+        Menu { window, title, tab_value: 0, here_value: Some(0), open: None, first_data: 0, before_value, held_value: 0, action: 0, confirm: false, entry_value: None, measurement: String::new(), states: save_states::list_value(), pcsx2: save_states::pcsx2_list(), preview: None }
     }
 
-    fn tabs(&self) -> [(Tab, &'static str); 7] {
+    fn tabs(&self) -> Vec<(Tab, &'static str)> {
         use Tab::*;
-        [(Part, pick(["Partie", "Game", "Spiel", "Partita", "Partida"])), (States, pick(["Sauvegardes", "Saves", "Spielstände", "Salvataggi", "Guardado"])), (Graphics, pick(["Graphismes", "Graphics", "Grafik", "Grafica", "Gráficos"])),
-            (Interface, pick(["Interface", "Interface", "Anzeige", "Interfaccia", "Interfaz"])), (Audio, pick(["Audio", "Audio", "Audio", "Audio", "Audio"])), (Mods, "Mods"), (Commands, pick(["Commandes", "Controls", "Steuerung", "Comandi", "Controles"]))]
+        let mut tabs = vec![(Part, pick(["Partie", "Game", "Spiel", "Partita", "Partida"])), (States, pick(["Sauvegardes", "Saves", "Spielstände", "Salvataggi", "Guardado"])), (Graphics, pick(["Graphismes", "Graphics", "Grafik", "Grafica", "Gráficos"])),
+            (Interface, pick(["Interface", "Interface", "Anzeige", "Interfaccia", "Interfaz"])), (Audio, pick(["Audio", "Audio", "Audio", "Audio", "Audio"])), (Mods, "Mods"), (Commands, pick(["Commandes", "Controls", "Steuerung", "Comandi", "Controles"]))];
+        // Last, and only while a newer version waits.
+        if crate::update::newer().is_some() || self_update::offered().is_some() { tabs.push((Update, pick(["Mise à jour", "Update", "Update", "Update", "Actualizar"]))); }
+        tabs
     }
 
     fn lines_value(&self) -> Vec<Line> {
+        self.closed_lines().into_iter().flat_map(|l| match l {
+            Line::Family(g) if self.open == Some(g) => std::iter::once(l).chain(g.lines()).collect(),
+            l => vec![l],
+        }).collect()
+    }
+
+    /// The most used first; what goes together is in one family.
+    fn closed_lines(&self) -> Vec<Line> {
         use Line::*;
         match self.tabs()[self.tab_value].0 {
             Tab::Part => {
                 let mut l = if self.title { vec![ChargeFast, Resume] } else { vec![Resume, FastSave, ChargeFast] };
-                if self_update::offered().is_some() { l.push(Update); }
                 l.push(Quit);
                 l
             }
             Tab::States if self.title && self.states.len() + self.pcsx2.len() > 0 => self.states.iter().map(|e| State(e.k)).chain(self.pcsx2.iter().cloned().map(Pcsx2)).collect(),
             Tab::States => std::iter::once(NewState).chain(self.states.iter().map(|e| State(e.k))).chain(self.pcsx2.iter().cloned().map(Pcsx2)).collect(),
             Tab::Graphics => {
-                let mut l = vec![Resolution, Fsr, Format, Outlines, Textures, Pack, Smooth, Shadows];
-                if choice().shadows_value { l.extend([ShadowsOnCharacters, ShadowsCharacters, ShadowsScenery, ShadowsForce]); }
+                let mut l = vec![Resolution];
                 if self.window { l.push(FullScreen); }
-                l.push(Measurement);
+                l.extend([Format, Smooth, Family(Group::Quality), Family(Group::Shadows), Measurement]);
                 l
             }
             Tab::Interface => {
-                let mut l = vec![FontValue];
-                if choice().font_value > 0 { l.extend((0..3).map(FontScope)); }
+                let mut l = vec![TextLanguage, FontValue];
+                if choice().font_value > 0 { l.push(Family(Group::Font)); }
                 l.extend([Fps, MenuHint, Updates]);
                 l
             }
-            Tab::Audio => (0..4).map(Volume).chain([TextLanguage, LanguageValue]).collect(),
-            Tab::Mods => vec![DetailedModels, Encounters, Sensor, Enemies, EnemyHp, Damage, Defense, Ap, ApAll, Skip, Speed, Buttons],
+            Tab::Audio => (0..4).map(Volume).chain([LanguageValue]).collect(),
+            Tab::Mods => vec![DetailedModels, Family(Group::Difficulty), Family(Group::Abilities), Family(Group::Tempo)],
+            Tab::Update => {
+                let mut l = if self_update::offered().is_some() { vec![Update] } else { Vec::new() };
+                if let Some(v) = self_update::offered().or_else(crate::update::newer) { l.push(Help(pick(["Nouvelle version", "New version", "Neue Version", "Nuova versione", "Versión nueva"]), v)); }
+                l.push(Help(pick(["Version installée", "Installed version", "Installierte Version", "Versione installata", "Versión instalada"]), crate::update::VERSION));
+                if self_update::offered().is_none() { l.push(Help(pick(["À télécharger sur", "Download it from", "Download unter", "Da scaricare su", "Descárgala en"]), "github.com/mugigi/OpenFayth")); }
+                l
+            }
             Tab::Commands => {
                 let open = pick(["Ouvrir ce menu", "Open this menu", "Dieses Menü öffnen", "Apri questo menu", "Abrir este menú"]);
                 let start_select = "\u{e00b} \u{e00c}";
@@ -183,7 +243,7 @@ impl Menu {
     fn change_tab(&mut self, step: usize) -> NextValue {
         let n = self.tabs().len();
         self.tab_value = (self.tab_value + step) % n;
-        (self.first_data, self.confirm, self.action) = (0, false, 0);
+        (self.first_data, self.confirm, self.action, self.open) = (0, false, 0, None);
         if self.here_value.is_some() { self.here_value = Some(0); }
         NextValue::Redraw
     }
@@ -219,7 +279,8 @@ impl Menu {
             return NextValue::NothingValue;
         };
         if press_value(BTN_ROUND) {
-            if !std::mem::take(&mut self.confirm) { self.here_value = None; }
+            // Back: the question, then the open family, then the tabs.
+            if !std::mem::take(&mut self.confirm) && !self.fold() { self.here_value = None; }
             return NextValue::Redraw;
         }
         let lines_value = self.lines_value();
@@ -280,6 +341,8 @@ impl Menu {
             Line::Skip => c.mods.skip_value = !c.mods.skip_value,
             Line::Speed => c.mods.speed = Mods::SPEEDS[notch(Mods::SPEEDS.iter().position(|&n| n == c.mods.speed).unwrap_or(0), Mods::SPEEDS.len())],
             Line::FullScreen => return NextValue::FullScreen,
+            Line::Family(g) if self.open == Some(*g) => { self.fold(); return NextValue::Redraw; }
+            Line::Family(g) if right_value => { self.unfold(*g); return NextValue::Redraw; }
             Line::State(_) if !valid => { (self.action, self.confirm) = (notch(self.action, actions().len()), false); return NextValue::Redraw; }
             // To the left of a line without a value: back to the tabs.
             _ if left_value => { (self.here_value, self.confirm) = (None, false); return NextValue::Redraw; }
@@ -302,11 +365,32 @@ impl Menu {
                 return s;
             }
             Line::Pcsx2(p) => return self.load(p.clone()),
-            Line::Help(..) => return NextValue::NothingValue,
+            Line::Help(..) | Line::Family(_) => return NextValue::NothingValue,
         }
         rule(c);
         NextValue::Redraw
     }
+
+    /// Opens a family and closes the other one; as many of its lines as possible come on screen.
+    fn unfold(&mut self, g: Group) {
+        self.open = Some(g);
+        let here = self.lines_value().iter().position(|l| *l == Line::Family(g)).unwrap_or(0);
+        self.first_data = self.first_data.max((here + 1 + g.lines().len()).saturating_sub(VISIBLE)).min(here);
+        self.here_value = Some(here);
+    }
+
+    /// Closes the open family if the choice is on it or in it, and goes back to its line.
+    fn fold(&mut self) -> bool {
+        let (Some(g), Some(here)) = (self.open, self.here_value) else { return false };
+        let first = self.lines_value().iter().position(|l| *l == Line::Family(g)).unwrap_or(0);
+        if !(first..=first + g.lines().len()).contains(&here) { return false; }
+        (self.open, self.here_value) = (None, Some(first));
+        self.first_data = self.first_data.min(self.lines_value().len().saturating_sub(VISIBLE));
+        true
+    }
+
+    /// Lines of the open family are set back.
+    fn inset(&self, l: &Line) -> usize { if self.open.is_some_and(|g| g.lines().contains(l)) { 24 } else { 0 } }
 
     fn delete_value(&mut self, k: usize) {
         match save_states::delete_value(k) { Ok(()) => save_states::announce(pick(["Sauvegarde {k} supprimée", "Save {k} deleted", "Spielstand {k} gelöscht", "Salvataggio {k} eliminato", "Partida {k} borrada"]).replace("{k}", &k.to_string())), Err(e) => { eprintln!("STATES {k}: {e}"); save_states::announce(pick(["Suppression impossible", "Could not delete", "Löschen fehlgeschlagen", "Impossibile eliminare", "No se pudo borrar"])); } }
@@ -344,6 +428,23 @@ impl Menu {
         let japanese = pick(["Japonais", "Japanese", "Japanisch", "Giapponese", "Japonés"]);
         let combination = pick(["Combinaison", "Button combo", "Tastenkombination", "Combinazione", "Combinación"]);
         let (name_value, value, help, change) = match l {
+            Line::Family(g) => {
+                let (name, help) = match g {
+                    Group::Quality => (pick(["Qualité de l'image", "Image quality", "Bildqualität", "Qualità dell'immagine", "Calidad de imagen"]),
+                        pick(["Anticrénelage, filtre des textures, FSR, textures HD.", "Anti-aliasing, texture filter, FSR, HD textures.", "Kantenglättung, Texturfilter, FSR, HD-Texturen.", "Antialiasing, filtro texture, FSR, texture HD.", "Suavizado, filtro de texturas, FSR, texturas HD."])),
+                    Group::Shadows => (pick(["Ombres réalistes (expérimental)", "Realistic shadows (beta)", "Echte Schatten (Beta)", "Ombre realistiche (beta)", "Sombras realistas (beta)"]),
+                        pick(["Ombres calculées à partir de la lumière du lieu.", "Shadows computed from the light of the place.", "Aus dem Licht des Ortes berechnete Schatten.", "Ombre calcolate dalla luce del luogo.", "Sombras calculadas con la luz del lugar."])),
+                    Group::Font => (pick(["Où l'utiliser", "Where to use it", "Wo verwenden", "Dove usarlo", "Dónde usarla"]),
+                        pick(["Sous-titres, menus, icônes et dégâts.", "Subtitles, menus, icons and damage.", "Untertitel, Menüs, Symbole und Schaden.", "Sottotitoli, menu, icone e danni.", "Subtítulos, menús, iconos y daño."])),
+                    Group::Difficulty => (pick(["Difficulté", "Difficulty", "Schwierigkeit", "Difficoltà", "Dificultad"]),
+                        pick(["Force et PV des ennemis, dégâts, défense, combats aléatoires.", "Enemy strength and HP, damage, defense, random battles.", "Gegnerstärke und -HP, Schaden, Abwehr, Zufallskämpfe.", "Forza e PV dei nemici, danni, difesa, scontri casuali.", "Fuerza y PV enemigos, daño, defensa, combates aleatorios."])),
+                    Group::Abilities => (pick(["Points de Compétences", "Ability Points", "Abilitypunkte", "Punti Abilità", "Puntos de habilidad"]),
+                        pick(["Quantité gagnée, et qui en reçoit.", "How many are earned, and by whom.", "Wie viele es gibt, und wer sie erhält.", "Quanti se ne ottengono, e chi li riceve.", "Cuántos se ganan, y quién los recibe."])),
+                    Group::Tempo => (pick(["Vitesse et cinématiques", "Speed and cutscenes", "Tempo und Sequenzen", "Velocità e filmati", "Velocidad y escenas"]),
+                        pick(["Accélérer le jeu, passer les cinématiques.", "Speed the game up, skip the cutscenes.", "Spiel beschleunigen, Sequenzen überspringen.", "Accelerare il gioco, saltare i filmati.", "Acelerar el juego, saltar las escenas."])),
+                };
+                return (name.into(), format!("{}  {}", g.summary(), if self.open == Some(*g) { "\u{25be}" } else { "\u{25b8}" }).trim_start().into(), help, false);
+            }
             Line::Resume => (pick(["Reprendre", "Resume", "Weiterspielen", "Riprendi", "Continuar"]), String::new(),
                 pick(["Ferme le menu.", "Closes the menu.", "Schließt das Menü.", "Chiude il menu.", "Cierra el menú."]), false),
             Line::FastSave => (pick(["Sauvegarde rapide", "Quick save", "Schnellspeichern", "Salvataggio rapido", "Guardado rápido"]), count_data,
@@ -387,15 +488,15 @@ impl Menu {
                 pick(["Adoucit les bords en escalier.", "Smooths jagged edges.", "Glättet Treppenkanten.", "Ammorbidisce i bordi seghettati.", "Suaviza los bordes dentados."]), true),
             Line::Textures => (pick(["Filtre anisotrope", "Anisotropic filter", "Anisotroper Filter", "Filtro anisotropico", "Filtro anisótropo"]), if c.aniso > 1 { format!("x{}", c.aniso) } else { format!("{} ({})", no(), original()) },
                 pick(["Sols et murs plus nets au loin.", "Sharper floors and walls in the distance.", "Schärfere Böden und Wände in der Ferne.", "Pavimenti e muri più nitidi in lontananza.", "Suelos y paredes más nítidos a lo lejos."]), true),
-            Line::Shadows => (pick(["Ombres réalistes (expérimental)", "Realistic shadows (beta)", "Echte Schatten (Beta)", "Ombre realistiche (beta)", "Sombras realistas (beta)"]), yes(c.shadows_value),
+            Line::Shadows => (pick(["Activer", "Turn on", "Einschalten", "Attiva", "Activar"]), yes(c.shadows_value),
                 pick(["Défauts possibles selon les lieux. Ralentit le jeu.", "Some places may show flaws. Slows the game down.", "Je nach Ort Fehler möglich. Bremst das Spiel.", "Possibili difetti in certi luoghi. Rallenta il gioco.", "Posibles fallos según el lugar. Ralentiza el juego."]), true),
-            Line::ShadowsOnCharacters => (pick(["  Sur les personnages", "  On characters", "  Auf Figuren", "  Sui personaggi", "  Sobre personajes"]), yes(c.shadow.on_characters),
+            Line::ShadowsOnCharacters => (pick(["Sur les personnages", "On characters", "Auf Figuren", "Sui personaggi", "Sobre personajes"]), yes(c.shadow.on_characters),
                 pick(["Visages et vêtements reçoivent aussi des ombres.", "Faces and clothes receive shadows too.", "Auch Gesichter und Kleidung erhalten Schatten.", "Anche volti e vestiti ricevono ombre.", "Caras y ropa también reciben sombras."]), true),
-            Line::ShadowsCharacters => (pick(["  Ombres des personnages", "  Character shadows", "  Figurenschatten", "  Ombre dei personaggi", "  Sombras de personajes"]), yes(c.shadow.of_characters),
+            Line::ShadowsCharacters => (pick(["Ombres des personnages", "Character shadows", "Figurenschatten", "Ombre dei personaggi", "Sombras de personajes"]), yes(c.shadow.of_characters),
                 pick(["Personnages, monstres et armes. Non : leur ombre d'origine.", "Characters, monsters, weapons. No: original shadow.", "Figuren, Monster, Waffen. Nein: Originalschatten.", "Personaggi, mostri, armi. No: ombra originale.", "Personajes, monstruos, armas. No: sombra original."]), true),
-            Line::ShadowsScenery => (pick(["  Ombres du décor", "  Scenery shadows", "  Umgebungsschatten", "  Ombre dello scenario", "  Sombras del escenario"]), yes(c.shadow.of_scenery),
+            Line::ShadowsScenery => (pick(["Ombres du décor", "Scenery shadows", "Umgebungsschatten", "Ombre dello scenario", "Sombras del escenario"]), yes(c.shadow.of_scenery),
                 pick(["Arbres, murs et objets font de l'ombre autour d'eux.", "Trees, walls and objects cast shadows.", "Bäume, Mauern und Objekte werfen Schatten.", "Alberi, muri e oggetti proiettano ombre.", "Árboles, muros y objetos proyectan sombra."]), true),
-            Line::ShadowsForce => (pick(["  Intensité", "  Strength", "  Stärke", "  Intensità", "  Intensidad"]),
+            Line::ShadowsForce => (pick(["Intensité", "Strength", "Stärke", "Intensità", "Intensidad"]),
                 [pick(["Légère", "Light", "Leicht", "Leggera", "Suave"]), pick(["Normale", "Normal", "Normal", "Normale", "Normal"]), pick(["Forte", "Strong", "Stark", "Forte", "Fuerte"])][c.shadow.force as usize].into(),
                 pick(["Noirceur des ombres réalistes.", "How dark the realistic shadows are.", "Wie dunkel die echten Schatten sind.", "Quanto sono scure le ombre realistiche.", "Oscuridad de las sombras realistas."]), true),
             Line::Fsr => ("FSR", if !c.fsr { no().into() } else if c.lines_scene() == c.lines_value { pick(["Déjà au minimum", "Already at minimum", "Schon am Minimum", "Già al minimo", "Ya al mínimo"]).into() } else { format!("{} ({} → {})", yes(true), c.lines_scene(), c.lines_value) },
@@ -416,7 +517,7 @@ impl Menu {
             Line::FontValue => (pick(["Police du texte", "Text font", "Schriftart", "Carattere del testo", "Fuente del texto"]),
                 if c.font_value == 0 { pick(["Origine", "Original", "Original", "Originale", "Original"]) } else { NAMES[c.font_value as usize] }.into(),
                 pick(["Remplace les lettres d'origine par une police nette.", "Replaces the original letters with a sharp font.", "Ersetzt die Originalschrift durch eine scharfe.", "Sostituisce le lettere originali con caratteri nitidi.", "Cambia las letras originales por una fuente nítida."]), true),
-            Line::FontScope(i) => ([pick(["  Sous-titres", "  Subtitles", "  Untertitel", "  Sottotitoli", "  Subtítulos"]), pick(["  Menus", "  Menus", "  Menüs", "  Menu", "  Menús"]), pick(["  Icônes et dégâts", "  Icons and damage", "  Symbole und Schaden", "  Icone e danni", "  Iconos y daño"])][*i], yes(c.font_scope[*i]),
+            Line::FontScope(i) => ([pick(["Sous-titres", "Subtitles", "Untertitel", "Sottotitoli", "Subtítulos"]), pick(["Menus", "Menus", "Menüs", "Menu", "Menús"]), pick(["Icônes et dégâts", "Icons and damage", "Symbole und Schaden", "Icone e danni", "Iconos y daño"])][*i], yes(c.font_scope[*i]),
                 [pick(["Dialogues et vidéos. Non : lettres d'origine.", "Dialogue and videos. No: original letters.", "Dialoge und Videos. Nein: Originalschrift.", "Dialoghi e filmati. No: lettere originali.", "Diálogos y vídeos. No: letras originales."]),
                     pick(["Textes des menus et des combats. Non : lettres d'origine.", "Menu and battle texts. No: original letters.", "Menü- und Kampftexte. Nein: Originalschrift.", "Testi di menu e lotte. No: lettere originali.", "Textos de menús y combates. No: letras originales."]),
                     pick(["Mots dessinés (PAUSE, RATÉ...), chiffres des dégâts, symboles.", "Drawn words (PAUSE, MISS...), damage numbers, symbols.", "Gezeichnete Wörter, Schadenszahlen, Symbole.", "Parole disegnate, numeri dei danni, simboli.", "Palabras dibujadas, cifras de daño, símbolos."])][*i], true),
@@ -508,7 +609,7 @@ impl Menu {
         Some(match line_value {
             Line::Outlines => c.smooth, Line::Pack => c.hd, Line::Shadows => c.shadows_value, Line::FullScreen => full_screen,
             Line::ShadowsOnCharacters => c.shadow.on_characters, Line::ShadowsCharacters => c.shadow.of_characters, Line::ShadowsScenery => c.shadow.of_scenery,
-            Line::FontScope(i) => c.font_scope[*i], Line::Sensor => c.mods.sensor, Line::DetailedModels => c.mods.detailed, Line::ApAll => c.mods.ap_all, Line::Updates => c.updates, Line::Skip => c.mods.skip_value,
+            Line::FontScope(i) => c.font_scope[*i], Line::Sensor => c.mods.sensor, Line::DetailedModels => c.mods.detailed, Line::ApAll => c.mods.ap_all, Line::Updates => c.updates, Line::MenuHint => c.menu_hint, Line::Skip => c.mods.skip_value,
             _ => return None,
         })
     }
@@ -555,10 +656,12 @@ impl Menu {
                 font::fill_rounded(&mut b, L, H, x, y, 52, 26, 13.0, if on { [72, 178, 120, 255] } else { [58, 70, 98, 255] });
                 font::fill_rounded(&mut b, L, H, x + if on { 29 } else { 3 }, y + 3, 20, 20, 10.0, if on || here_value { WHITE } else { PALE });
             }
-            let place = (right_value - left_value - 48).saturating_sub(if switch.is_some() { 52 } else { wide_value(&value, 23.0) });
+            let inset = self.inset(line_value);
+            let place = (right_value - left_value - 48 - inset).saturating_sub(if switch.is_some() { 52 } else { wide_value(&value, 23.0) });
             let mut name_value = name_value;
             while wide_value(&name_value, 23.0) > place && name_value.chars().count() > 4 { name_value = format!("{}…", name_value.trim_end_matches('…').chars().take(name_value.chars().count() - 2).collect::<String>()); }
-            text_value(&mut b, left_value + 12, y + 30, &name_value, WHITE, 23.0, false);
+            if inset > 0 { font::fill_rounded(&mut b, L, H, left_value + 16, y + 4, 3, STEP - 14, 1.0, ACCENT); }
+            text_value(&mut b, left_value + 12 + inset, y + 30, &name_value, WHITE, 23.0, false);
             let end_value = right_value - 12 - wide_value(&value, 23.0);
             if let Line::Volume(k) = line_value {
                 let (gauge, full_value) = (right_value - 360, 200 * choice().volumes[*k] as usize / 100);
@@ -586,7 +689,7 @@ impl Menu {
         if let (Some(view_value), Some(l)) = (view_value, chosen_value.clone()) {
             if self.preview.as_ref().map(|a| &a.0) != Some(&l) { self.preview = Some((l, save_states::thumbnail(&view_value))); }
             if let Some(v) = self.preview.as_ref().and_then(|a| a.1.as_ref()) {
-                let (x, y) = (x0 + (COLUMN - v.l) / 2, TOP + 7 * STEP + 4);
+                let (x, y) = (x0 + (COLUMN - v.l) / 2, TOP + self.tabs().len() * STEP + 4);
                 for j in 0..v.h { for i in 0..v.l {
                     let (o, s) = (4 * ((y + j) * L + x + i), 3 * (j * v.l + i));
                     b[o..o + 3].copy_from_slice(&v.rgb[s..s + 3]);
@@ -596,7 +699,7 @@ impl Menu {
         }
         // Example of the chosen font: the game, stopped, only redraws its text when the menu closes.
         let n = choice().font_value as usize;
-        if chosen_value == Some(Line::FontValue) && n > 0 {
+        if chosen_value == Some(Line::FontValue) && n > 0 && lines_value.len() + 2 <= VISIBLE {
             // Below the last line of the tab.
             sharp_font::example(n, sample(), SAMPLE_PIXELS, [left_value as f32 + 12.0, (TOP + lines_value.len() * STEP + 36) as f32], |x, y, v| {
                 if x < L && y < H { let o = 4 * (y * L + x); for (k, t) in [240u32, 244, 250].into_iter().enumerate() { b[o + k] = ((b[o + k] as u32 * (255 - v as u32) + t * v as u32) / 255) as u8; } }
@@ -648,8 +751,9 @@ mod tests {
             for update in [State::Downloading(100), State::Ready, State::Failed(Failure::Download), State::Failed(Failure::Damaged), State::Failed(Failure::Folder), State::Idle] {
                 self_update::pretend(update);
                 let mut m = Menu::new_value(true, 0, false);
-                let Some(i) = m.lines_value().iter().position(|l| *l == Line::Update) else { continue };
-                m.here_value = Some(i);
+                m.tab_value = m.tabs().len() - 1;
+                assert_eq!((m.tabs().len(), &m.lines_value()[0]), (8, &Line::Update));
+                m.here_value = Some(0);
                 for confirm in [false, true] {
                     m.confirm = confirm;
                     let (name_value, value, help, arrows) = m.texts(&Line::Update, false);
@@ -671,6 +775,10 @@ mod tests {
                     check("tab", m.tabs()[tab].1, 22.0, true, COLUMN - 62 - 16);
                     check("title", m.tabs()[tab].1, 28.0, true, right_value - left_value - 24);
                     hints(&m, &mut check);
+                    // Every family open, one after the other: their lines and all the others are measured.
+                    let families: Vec<Group> = m.closed_lines().into_iter().filter_map(|l| match l { Line::Family(g) => Some(g), _ => None }).collect();
+                    for family in std::iter::once(None).chain(families.into_iter().map(Some)) {
+                    m.open = family;
                     let mut i = 0;
                     while i < m.lines_value().len() {
                         m.here_value = Some(i);
@@ -692,7 +800,7 @@ mod tests {
                                     check("volume value", &value, 23.0, false, 360 - 200 - 20);
                                 } else if !matches!(line_value, Line::Pcsx2(_)) {
                                     let taken = font::text_width(&value, 23.0, false) as usize;
-                                    check("name", &name_value, 23.0, false, (right_value - left_value - 48).saturating_sub(taken));
+                                    check("name", &name_value, 23.0, false, (right_value - left_value - 48 - m.inset(&line_value)).saturating_sub(taken));
                                 }
                             }
                             (m.confirm, m.action, m.entry_value) = (false, 0, None);
@@ -701,6 +809,7 @@ mod tests {
                             m.button_value(0);
                         }
                         i += 1;
+                    }
                     }
                 }
             }
@@ -736,6 +845,14 @@ mod tests {
         }
         // Speed combination: the Cross that opens the entry does not count, nor do the arrows; START cancels.
         while m.tabs()[m.tab_value].0 != Tab::Mods { press(&mut m, BTN_R1); }
+        // The difficulty family opens on its line, and Circle closes it from any of its lines.
+        m.here_value = Some(1);
+        press(&mut m, BTN_CROSS);
+        assert_eq!((m.lines_value().len(), m.here_value), (10, Some(1)));
+        press(&mut m, BTN_BOTTOM); press(&mut m, BTN_BOTTOM); m.image(false);
+        press(&mut m, BTN_ROUND);
+        assert_eq!((m.lines_value().len(), m.here_value), (4, Some(1)));
+        m.unfold(Group::Tempo);
         m.here_value = m.lines_value().iter().position(|l| matches!(l, Line::Buttons));
         for (b, expected) in [(BTN_START, "\u{e003} \u{e008}"), (BTN_TOP, "\u{e003} \u{e008}"), (BTN_L1 | BTN_ROUND, "\u{e002} \u{e005}")] {
             if m.entry_value.is_none() { press(&mut m, BTN_CROSS); }

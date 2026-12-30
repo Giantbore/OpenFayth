@@ -22,3 +22,13 @@ pub mod texture;
 pub mod vram;
 pub mod compress;
 pub mod resident;
+
+/// Files of these folders with this extension, in alphabetical order inside each folder.
+pub(crate) fn files_with(folders: &[std::path::PathBuf], extension: &str) -> Vec<std::path::PathBuf> {
+    folders.iter().flat_map(|d| {
+        let mut files: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)) && p.is_file()).collect();
+        files.sort();
+        files
+    }).collect()
+}

@@ -442,9 +442,9 @@ pub fn directories() -> Vec<PathBuf> {
     d
 }
 
-/// Path of the pack of `language` in the first of these directories that holds a readable one.
+/// Path of the pack of `language` in the first of these directories that holds a readable one, even under another name.
 pub fn find(language: Language, directories: &[PathBuf]) -> Option<PathBuf> {
-    directories.iter().map(|d| d.join(language.file_name()))
+    directories.iter().map(|d| d.join(language.file_name())).chain(crate::files_with(directories, "bin"))
         .find(|p| File::open(p).ok().and_then(|mut f| read_header(&mut f).ok()).is_some_and(|h| h.language == language))
 }
 

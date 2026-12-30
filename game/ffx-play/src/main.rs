@@ -10,6 +10,7 @@
 // FFX_PLAY_PPM_EVERY=N + FFX_PLAY_PPM_DIR=d (a picture every N frames), FFX_PLAY_QUIT_PAD=1 (console without keyboard).
 
 mod direct_start;
+mod disc_choice;
 mod game_code;
 mod earlier;
 mod save_states;
@@ -186,6 +187,12 @@ struct Sdl {
     f_flags: FnFlags,
     f_title: FnTitle,
     f_full_screen: FnFullScreen,
+    f_set_size: unsafe extern "C" fn(*mut c_void, c_int, c_int),
+    f_set_place: unsafe extern "C" fn(*mut c_void, c_int, c_int),
+    f_display: unsafe extern "C" fn(*mut c_void) -> c_int,
+    f_room: unsafe extern "C" fn(c_int, *mut [c_int; 4]) -> c_int,
+    /// Format and resolution the window was last given the size of.
+    fitted: std::cell::Cell<(bool, u16)>,
     f_pump: unsafe extern "C" fn(),
 }
 
@@ -309,8 +316,14 @@ impl Sdl {
                 f_title: sym(&lib, b"SDL_SetWindowTitle\0")?,
                 f_full_screen: sym(&lib, b"SDL_SetWindowFullscreen\0")?,
                 f_pump: sym(&lib, b"SDL_PumpEvents\0")?,
+                f_set_size: sym(&lib, b"SDL_SetWindowSize\0")?,
+                f_set_place: sym(&lib, b"SDL_SetWindowPosition\0")?,
+                f_display: sym(&lib, b"SDL_GetWindowDisplayIndex\0")?,
+                f_room: sym(&lib, b"SDL_GetDisplayUsableBounds\0")?,
+                fitted: std::cell::Cell::new((false, 0)),
                 lib: ManuallyDrop::new(lib),
             };
+            if std::env::var_os("FFX_PLAY_SCALE").is_none() { sdl.fit(); }
             Ok(sdl)
         }
     }
@@ -526,6 +539,26 @@ impl Sdl {
         [l.max(0) as u32, h.max(0) as u32]
     }
 
+    /// Gives the window the format and size of the picture, when the player has just changed them. Full screen: at the return
+    /// to a window. A maximised window keeps the size of the screen.
+    fn fit(&self) {
+        const MAXIMIZED: u32 = 0x80;
+        const CENTERED: c_int = 0x2fff_0000;
+        let c = settings::choice();
+        let wanted = (c.wide_value, c.lines_value);
+        if cfg!(target_os = "android") || engine::gles() || self.fitted.get() == wanted || self.in_full_screen() { return; }
+        self.fitted.set(wanted);
+        // SAFETY: public SDL2 functions, window alive; `room` is an SDL_Rect.
+        unsafe {
+            if (self.f_flags)(self.win) & (MAXIMIZED | SDL_WINDOW_MINIMIZED) != 0 { return; }
+            let mut room = [0; 4];
+            if (self.f_room)((self.f_display)(self.win).max(0), &mut room) != 0 { room = [0, 0, 1280, 720]; }
+            let [l, h] = window_for(settings::size_value(c.wide_value, c.lines_value.max(480)), [room[2], room[3]]);
+            (self.f_set_size)(self.win, l, h);
+            (self.f_set_place)(self.win, CENTERED, CENTERED);
+        }
+    }
+
     fn hide(&self) { unsafe { (self.f_hide)(self.win) } }
 
     fn title(&self, text_value: &str) {
@@ -540,8 +573,25 @@ impl Sdl {
             (self.f_full_screen)(self.win, if full_value { 0 } else { SDL_WINDOW_FULLSCREEN_DESKTOP });
             // Kept for the next start.
             settings::rule(settings::Choice { full_screen: !full_value, ..settings::choice() });
+            self.fit();
         }
     }
+}
+
+/// Size of a window for a picture, as large as the picture if the desktop (`room`) has the place, title bar included.
+fn window_for(picture: [u32; 2], room: [c_int; 2]) -> [c_int; 2] {
+    let [l, h] = picture.map(|v| v as f32);
+    let k = (room[0] as f32 / l).min((room[1] - 40).max(1) as f32 / h).min(1.0);
+    [(l * k).round() as c_int, (h * k).round() as c_int]
+}
+
+#[cfg(test)]
+#[test]
+fn window_follows_the_picture() {
+    assert_eq!(window_for([1280, 720], [1920, 1040]), [1280, 720]);
+    assert_eq!(window_for([1440, 1080], [2560, 1400]), [1440, 1080]);
+    // Larger than the desktop: same shape, the title bar stays on screen.
+    assert_eq!(window_for([3840, 2160], [1920, 1040]), [1778, 1000]);
 }
 
 impl Drop for Sdl {
@@ -854,6 +904,7 @@ impl App {
             held = if !computer && buttons & (BTN_SELECT | BTN_START) == BTN_SELECT | BTN_START { held + 1 } else { 0 };
             quit_value |= held >= 120;
             if quit_value { return true; }
+            sdl.fit();
             let new_data = sdl.window_size();
             if std::mem::take(&mut redraw) || new_data != size_value {
                 size_value = new_data;

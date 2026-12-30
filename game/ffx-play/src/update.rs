@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 /// Version of these sources: the one of OpenFayth Setup (see its test).
-pub const VERSION: &str = "1.3.0";
+pub const VERSION: &str = "1.3.1";
 /// Redirects to `.../releases/tag/setup-v<version>`.
 pub const PAGE: &str = "https://github.com/mugigi/OpenFayth/releases/latest";
 
@@ -27,6 +27,7 @@ pub fn ask(then: impl FnOnce() + Send + 'static) {
 
 fn latest() -> Option<String> {
     let mut curl = std::process::Command::new("curl");
+    certificates(&mut curl);
     curl.args(["-sI", "-m", "10", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{redirect_url}", PAGE]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -34,6 +35,20 @@ fn latest() -> Option<String> {
         curl.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     String::from_utf8(curl.output().ok()?.stdout).ok()
+}
+
+/// Linux handhelds often have `curl` but no list of certificates, without which it refuses every secure address. They get the
+/// usual one (Mozilla's, see `certificates/cacert.pem`), written in the game's folder. Elsewhere, the system's list is used.
+pub fn certificates(curl: &mut std::process::Command) {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        const LIST: &str = include_str!("../certificates/cacert.pem");
+        let Some(file) = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("cacert.pem"))) else { return };
+        // Written again if it is missing, cut short or older.
+        if std::fs::read(&file).is_ok_and(|kept| kept == LIST.as_bytes()) || std::fs::write(&file, LIST).is_ok() { curl.arg("--cacert").arg(&file); }
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+    let _ = curl;
 }
 
 /// "1.2.10" -> [1, 2, 10]; anything else is refused, since this text ends up on the screen.

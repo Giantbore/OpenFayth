@@ -46,8 +46,16 @@ pub fn prepare() -> Result<(), String> {
     std::env::set_current_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let sdl = folder.join("libSDL2-2.0.so.0");
     if std::env::var_os("FFX_PLAY_SDL").is_none() && sdl.is_file() { std::env::set_var("FFX_PLAY_SDL", sdl); }
-    let disc = find_disc(&folder, start.disc)
-        .ok_or_else(|| format!("Disc image not found. Copy it into this folder, named game.iso:\n{}", folder.display()))?;
+    let disc = match find_disc(&folder, start.disc) {
+        Some(disc) => disc,
+        None => {
+            let disc = crate::disc_choice::ask().ok_or_else(|| format!("Disc image not found. Copy it into this folder, named game.iso:\n{}", folder.display()))?;
+            // Not kept (folder that cannot be written): the game starts all the same, and asks again next time.
+            let text = std::fs::read_to_string(folder.join(FILE)).unwrap_or_default();
+            if let Err(e) = std::fs::write(folder.join(FILE), crate::disc_choice::with_disc(&text, &disc)) { eprintln!("PLAY {FILE}: {e}"); }
+            disc
+        }
+    };
     std::env::set_var("FFX_ISO", disc);
     std::env::set_var("FFX_KEEP_LOGS", if start.keep_logs { "1" } else { "0" });
     // Same first picture size as the scripts (then the menu of the game decides).

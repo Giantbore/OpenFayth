@@ -45,7 +45,8 @@ voices, and your other European discs for the languages. You can do it later too
 **Creating the game stops at the end with an error.** With versions before 1.2.4, a long folder name was enough on Windows: take the latest version. If it still
 fails, open an [issue](../../issues) with the file `setup-log.txt`.
 
-**The game says it cannot find the disc image.** You moved it. Copy it into the game's folder and name it `game.iso`.
+**The game asks for the disc image.** You moved it. Show the game where it is: it remembers the place. You can also copy it into the game's folder and name it
+`game.iso`.
 
 **The game does not start on Windows.** Update your graphics driver: the game needs Vulkan.
 

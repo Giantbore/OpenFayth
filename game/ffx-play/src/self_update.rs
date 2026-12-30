@@ -124,6 +124,7 @@ fn fetch(version: &str, file: &str, largest: u64, progress: &dyn Fn(u64)) -> Opt
         return read_within(std::fs::File::open(Path::new(&folder).join(file)).ok()?, largest, progress);
     }
     let mut curl = Command::new("curl");
+    crate::update::certificates(&mut curl);
     curl.args(["--proto", "=https", "--proto-redir", "=https", "-sSfL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--max-filesize", &largest.to_string()])
         .arg(format!("{RELEASES}{version}/{file}")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
