@@ -116,7 +116,7 @@ jobs:
         include:
           - { os: ubuntu-22.04, name: linux-x86_64 }
           - { os: windows-latest, name: windows-x86_64 }
-          - { os: macos-26, name: macos-aarch64 }
+          - { os: macos-15, name: macos-aarch64 }
     runs-on: ${{ matrix.os }}
     steps:
       # The sources go into the program as they are in the repository, also when packed on Windows.
