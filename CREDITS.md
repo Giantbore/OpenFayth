@@ -9,6 +9,12 @@ OpenFayth is distributed under GPL-3.0-or-later (`LICENSE`).
 `crates/ps2-rt` contains Rust ports of parts of its runtime: vector unit 1, vertical interface, multimedia instructions,
 input/output processor interface and system calls. The files concerned name their origin in their header.
 
+## Project Spira
+
+[Project Spira](https://github.com/Darmasus/Project-Spira) by Darmasus and contributors, a native PC version of the American
+release, GPL v3. Its documentation of the game was a great help to understand it and saved a lot of time: function names, lists of
+places, events and effect modules, save format, event scripts, and its approach to frame interpolation. Thank you!
+
 ## ffxdecomp
 
 Decompilation of Final Fantasy X by Chris Hasiński and contributors, MIT licence. `tools/overlays.py` contains functions
