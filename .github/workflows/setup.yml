@@ -192,18 +192,17 @@ jobs:
           cat > notes.md <<'N'
           One program that builds OpenFayth on your computer from your own Final Fantasy X disc image (European version, `.iso`). Nothing else to install, and no internet connection needed. No game data is included.
 
-          **New in 1.3.1**
+          **New in 1.3.2**
 
-          - **Detailed characters**: switching them on while the game is paused no longer makes the heroes disappear.
-          - **Clearer menu**: the most used options come first, and options of the same kind are grouped together.
-          - **Logos and title screen**: smoother outlines in high resolution, and in 16:9 the texts and the menu now use the whole screen.
-          - **Window**: it follows the format and the resolution you choose.
-          - **Disc image not found** (Windows, Linux): the game asks where it is, and remembers it.
-          - **Japanese voices and language files** are recognised even under another name.
-          - **Updates on Linux handhelds**: the game should now see new versions on devices without a list of certificates. If yours says nothing in 1.3.0, use the setup one more time.
-          - **Updates**: announced on the first logo, with their own tab in the menu.
+          - **Cheats** (*Mods > Cheats*, all off by default): more gil, invincible party, unlimited MP, overdrive always ready, rare items, one dodge is enough for the lightning bolts, no clock for the butterflies, easier chocobo race. The last two and the rare items have not been played through yet: tell us how they go.
+          - **Sphere grid**: the smoother motion now works there too, instead of falling back to 25 pictures per second.
+          - **Detailed characters** work again with the English disc.
+          - **Help** tab in the menu: short pages on the buttons of your device, the mods, the picture, the saves...
+          - **The version** of the game is always shown in the menu, with the update right under it.
 
-          **Already have 1.3.0?** No need for the setup: the game offers this update by itself, in its menu. It takes a few seconds.
+          **Already have 1.3.0 or later?** No need for the setup: the game offers this update by itself, in its menu. It takes a few seconds. (Linux handhelds: if yours says nothing in 1.3.0, use the setup one more time.)
+
+          **New in 1.3.1**: clearer menu, smoother logos and title screen that use the whole screen in 16:9, window that follows the format, the game asks where the disc image is when it is missing, Japanese voices and language files recognised under any name.
 
           **New in 1.3.0**: one-click updates, piano notes of "To Zanarkand" that no longer play twice, steadier frame rate after a change of place, full screen remembered, separate settings for the strength and the HP of the enemies, real full screen on Android.
 

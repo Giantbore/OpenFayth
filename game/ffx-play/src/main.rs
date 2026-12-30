@@ -17,6 +17,7 @@ mod save_states;
 mod launcher;
 mod live_language;
 mod menu;
+mod menu_help;
 mod gpu;
 mod measurements;
 mod engine;
@@ -921,7 +922,7 @@ impl App {
     /// Trials without a window: plays `buttons_value` in the menu and writes one picture per key (`menu_<n>.ppm`).
     fn trial_menu(&mut self, vbl: u64, buttons_value: &str) {
         let Some(engine_value) = self.engine_value.as_ref() else { return };
-        let mut menu = menu::Menu::new_value(true, 0, engine::front_screen().is_some());
+        let mut menu = menu::Menu::new_value(self.quit_pad.is_none(), 0, engine::front_screen().is_some());
         let mut view_value = None;
         for (n, t) in std::iter::once('.').chain(buttons_value.chars()).enumerate() {
             while t == 'w' && matches!(self_update::state(), self_update::State::Downloading(_)) { std::thread::sleep(std::time::Duration::from_millis(50)); }

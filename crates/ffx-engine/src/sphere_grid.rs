@@ -72,10 +72,11 @@ const NONE: u16 = 0xffff;
 pub struct Node { pub x: f32, pub y: f32, pub parameter: u16, pub active_value: u8 }
 #[derive(Clone, Copy)]
 pub struct Link { pub a: u16, pub b: u16, pub center: u16, pub traversed: u8 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Token { pub x: f32, pub y: f32, pub radius_value: f32, pub node_value: u16 }
 
 /// Everything the image depends on from the game.
+#[derive(Clone)]
 pub struct State {
     /// x, y, size (0..7).
     pub markers: Vec<(f32, f32, u16)>,
@@ -92,6 +93,8 @@ pub struct State {
     pub pulsation: u8,
     pub sinus: f32,
     pub image: u32,
+    /// Part of the way to the next game picture (in-between pictures), in pictures.
+    pub part: f32,
     pub fade: f32,
     pub type_sphere_grid: u8,
 }
@@ -127,6 +130,7 @@ impl State {
             pulsation: r.u8(t + T_PULSATION),
             sinus: r.f32(t + T_SINUS),
             image: r.u32(t + T_IMAGE),
+            part: 0.0,
             fade: r.f32(t + T_FADE),
             type_sphere_grid: type_sphere_grid(ram),
         })
@@ -183,10 +187,41 @@ impl State {
         });
         Ok(State {
             matrix: camera(target_value, scale_value, toggle), markers, nodes, links, tokens, player, presents, scale_value,
-            light: cursor, pulsation: 0x78, sinus: 0.0, image, fade: 1.0, type_sphere_grid: type_sphere_grid(ram),
+            light: cursor, pulsation: 0x78, sinus: 0.0, image, part: 0.0, fade: 1.0, type_sphere_grid: type_sphere_grid(ram),
         })
     }
 }
+
+/// Two pictures of the same grid, seen by the same character.
+pub fn joinable(a: &State, b: &State) -> bool {
+    a.player == b.player && a.nodes.len() == b.nodes.len() && a.links.len() == b.links.len() && a.type_sphere_grid == b.type_sphere_grid
+}
+
+/// The grid at time `t` between two pictures of the game: only what moves is placed in between, the squares keep the state of `a`.
+pub fn blend(a: &State, b: &State, t: f32) -> State {
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    let mut e = a.clone();
+    for (line, (la, lb)) in e.matrix.iter_mut().zip(a.matrix.iter().zip(&b.matrix)) {
+        for (v, (&x, &y)) in line.iter_mut().zip(la.iter().zip(lb)) { *v = mix(x, y); }
+    }
+    for (j, (x, y)) in e.tokens.iter_mut().zip(a.tokens.iter().zip(&b.tokens)) {
+        // A ring that appears or goes away does not slide.
+        if x.radius_value > 0.0 && y.radius_value > 0.0 {
+            *j = Token { x: mix(x.x, y.x), y: mix(x.y, y.y), radius_value: mix(x.radius_value, y.radius_value), node_value: x.node_value };
+        }
+    }
+    e.scale_value = mix(a.scale_value, b.scale_value);
+    e.light = [mix(a.light[0], b.light[0]), mix(a.light[1], b.light[1])];
+    e.pulsation = mix(a.pulsation as f32, b.pulsation as f32).round() as u8;
+    e.sinus = mix(a.sinus, b.sinus);
+    e.fade = mix(a.fade, b.fade);
+    // Counter of the slow glows and of the moving background; a new count does not run backwards.
+    e.part = match b.image.wrapping_sub(a.image) { n @ 0..=16 => n as f32 * t, _ => 0.0 };
+    e
+}
+
+/// Angle of the slow glows, in turns of 65536: 32 pictures per turn.
+fn glow_angle(e: &State) -> f32 { ((e.image & 31) as f32 + e.part) * 2048.0 }
 
 /// Grid -> screen: tilt around X, scale, pull-back, then the game's projection.
 fn camera([x, y]: [f32; 2], s: f32, a: f32) -> M4 {
@@ -445,7 +480,7 @@ impl SphereGrid {
         let p = c.palettes[player];
         let view_value = View {
             clip: clip_matrix(&e.matrix, SCREEN),
-            screen: [SCREEN[0] / crate::tighten(), SCREEN[1], (e.image & 0x1ff) as f32 / 256.0 - 1.0, 0.0],
+            screen: [SCREEN[0] / crate::tighten(), SCREEN[1], ((e.image & 0x1ff) as f32 + e.part) / 256.0 - 1.0, 0.0],
             palette: [plain(p[0]), plain(p[1]), plain(p[2]), plain(p[3]), [0.0; 4]],
             traversed_value,
         };
@@ -486,7 +521,7 @@ impl SphereGrid {
         // Seven dots around the abilities: one character per dot, lit if they have activated the square.
         let fade_zoom = ((e.scale_value - 0.375) * 8.0).clamp(0.0, 1.0);
         if fade_zoom > 0.0 {
-            let angle = (e.image << 11) as f32;
+            let angle = glow_angle(e);
             let mut dots = Vec::new();
             for (i, n) in e.nodes.iter().enumerate() {
                 let Some(&(_, flags_value)) = self.cases.get(n.parameter as usize) else { continue };
@@ -516,7 +551,7 @@ impl SphereGrid {
         let case_current = e.tokens[player].node_value;
         for (i, j) in e.tokens.iter().enumerate() {
             if j.radius_value <= 0.0 || (j.node_value == case_current && i != player && i != 7) { continue; }
-            let phase = ((e.image << 11) as f32 + 8192.0 * i as f32) * std::f32::consts::TAU / 65536.0;
+            let phase = (glow_angle(e) + 8192.0 * i as f32) * std::f32::consts::TAU / 65536.0;
             let alpha = ((phase.sin() + 1.0) * 16.0 + 96.0) * e.fade.clamp(0.0, 1.0);
             let v = c.rings[i];
             add_value(Tube::FlatAreaAdd, &self.ring_value, &mut std::iter::once(en(j.x, j.y, j.radius_value * 0.00125, [v[0], v[1], v[2], alpha as u8])));

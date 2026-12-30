@@ -32,6 +32,8 @@ That's all. There is nothing else to install.
   models of the cutscenes everywhere, in exploration and in battle. Nothing to download, off by default.
 - **Easier or harder**: *Mods* also has the strength and the HP of the enemies, and multipliers for the damage dealt, the party's defense and the AP
   earned. All off by default.
+- **Less grind**: *Mods > Cheats* has more gil, an invincible party, unlimited MP, overdrives always ready, and shortcuts for the lightning bolts,
+  the butterflies and the chocobo race. All off by default.
 - Save with the game's own save spheres. Save states are handy, but may stop working in a later version.
 
 ## Common questions

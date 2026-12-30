@@ -1546,16 +1546,25 @@ impl<'a> NextValue<'a> {
 /// Why a picture cannot be mixed with another one, if so.
 fn alone(i: &Image) -> Option<&'static str> {
     let e = &i.state_value;
-    let reasons = [(i.menu.is_some(), "menu"), (!e.scene_3d, "no 3D scene"), (e.freeze.is_some(), "frozen picture"), (e.video.is_some(), "video"), (e.film.is_some(), "film"), (e.sphere_grid_value.is_some(), "sphere grid"),
+    let reasons = [(i.menu.is_some(), "menu"), (!e.scene_3d && e.sphere_grid_value.is_none(), "no 3D scene"), (e.freeze.is_some(), "frozen picture"), (e.video.is_some(), "video"), (e.film.is_some(), "film"),
         (e.photo || e.photo_effects.is_some(), "snapshot"), (e.post.chain_on.is_some(), "cross-fade"),
         // Ripple: a picture memory only with its trail.
         (e.waves.is_some_and(|o| o.trail.is_some_and(|k| k < 1.0)), "ripple trail"), (e.mists.iter().chain(&e.sorts).any(|s| s.tex0 == effects::TEX0_PREVIOUS), "effect using the previous picture")];
     reasons.iter().find(|r| r.0).map(|r| r.1)
 }
 
+/// No sphere grid on either side, or the same one. A memory copy comes with a grid whose geometry has to be built again.
+fn sphere_grids_joinable(a: &ImageState, b: &ImageState) -> bool {
+    match (&a.sphere_grid_value, &b.sphere_grid_value) {
+        (None, None) => true,
+        (Some((a, _)), Some((b, memory))) => memory.is_none() && sphere_grid::joinable(a, b),
+        _ => false,
+    }
+}
+
 /// Two pictures of the same scene.
 fn joinable(a: &ImageState, b: &ImageState) -> bool {
-    b.textures_sorts.is_none() && a.id_map == b.id_map && a.framing == b.framing && a.wide_value == b.wide_value && a.battle == b.battle && a.scenery_value.scenery_off == b.scenery_value.scenery_off
+    sphere_grids_joinable(a, b) && b.textures_sorts.is_none() && a.id_map == b.id_map && a.framing == b.framing && a.wide_value == b.wide_value && a.battle == b.battle && a.scenery_value.scenery_off == b.scenery_value.scenery_off
 }
 
 /// Frozen scene redrawn from the kept picture: models and textures are sent only once, those of the new picture must
@@ -1583,7 +1592,7 @@ fn copy(e: &mut ImageState) -> ImageState {
         textures_new: take(&mut p.textures_new), models_freed: take(&mut p.models_freed), textures_freed: take(&mut p.textures_freed), texture_reflection: p.texture_reflection.take() };
     let layer_value = |f: &mut File2d| File2d { quads: f.quads.clone(), images: take(&mut f.images), filters: f.filters, plateau: f.plateau };
     ImageState { characters_value, backgrounds: layer_value(&mut e.backgrounds), texts: layer_value(&mut e.texts), floors: take(&mut e.floors), photo_effects: e.photo_effects.take(), photo: take(&mut e.photo),
-        textures_sorts: e.textures_sorts.take(), images_sorts: take(&mut e.images_sorts), sphere_grid_value: e.sphere_grid_value.take(), framing: e.framing, id_map: e.id_map, battle: e.battle,
+        textures_sorts: e.textures_sorts.take(), images_sorts: take(&mut e.images_sorts), sphere_grid_value: e.sphere_grid_value.as_mut().map(|(s, memory)| (s.clone(), memory.take())), framing: e.framing, id_map: e.id_map, battle: e.battle,
         view_value: e.view_value, background: e.background, scenery_value: e.scenery_value.clone(), sprites: e.sprites.clone(), halos: e.halos.clone(), sorts: e.sorts.clone(), gradients: e.gradients.clone(), layers: e.layers.clone(),
         rolls: e.rolls.clone(), video: e.video, scene_3d: e.scene_3d, post: e.post.clone(), waves: e.waves, mists: e.mists.clone(), film: e.film.clone(),
         wide_value: e.wide_value, fps: e.fps, freeze: e.freeze }
@@ -1611,6 +1620,7 @@ fn blend_state(state_value: &mut ImageState, a: &ImageState, b: &mut ImageState,
     state_value.sorts = cameras.sprites(&a.sorts, &b.sorts);
     state_value.mists = cameras.sprites(&a.mists, &b.mists);
     state_value.halos = cameras.halos(&a.halos, &b.halos);
+    if let (Some((shown, _)), Some((a, _)), Some((b, _))) = (&mut state_value.sphere_grid_value, &a.sphere_grid_value, &b.sphere_grid_value) { *shown = sphere_grid::blend(a, b, t); }
     if t >= 0.5 { state_value.gradients = b.gradients.clone(); state_value.layers = b.layers.clone(); }
 }
 

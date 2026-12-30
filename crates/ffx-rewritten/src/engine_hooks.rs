@@ -792,6 +792,7 @@ fn image_end(c: &mut Ctx) {
     launch_video(c);
     visit_places(c);
     open_sphere_grid(c);
+    crate::mods::cheats(&mut c.ram);
     return_value(c);
 }
 

@@ -89,14 +89,14 @@ pub fn set(on: bool, disc: &str) {
     let disc = disc.to_string();
     let _ = std::thread::Builder::new().name("detailed models".into()).spawn(move || {
         let path = std::path::Path::new(&disc);
-        let language = ffx_assets::language_pack::disc_language(path);
-        let models = match (language, ffx_assets::iso::Iso::open_data(path)) {
-            (Some(language), Ok(mut iso)) => (0..CHARACTERS).map(|k| {
-                let file = ffx_assets::language_pack::source_number(FIRST_FILE + FILE_STEP * k as u32, language)?;
-                let read = iso.read_data(file).map_err(|e| e.to_string()).and_then(|d| Detailed::new(&d, k as u16 + 1).ok_or_else(|| "unexpected contents".to_string()));
+        // Once opened for the game, every European disc has the same numbers: the English one is renumbered (`language_pack`).
+        let models = match ffx_assets::iso::Iso::open_data(path) {
+            Ok(mut iso) => (0..CHARACTERS).map(|k| {
+                let read = iso.read_data(FIRST_FILE + FILE_STEP * k as u32).map_err(|e| e.to_string());
+                let read = read.and_then(|d| Detailed::new(&d, k as u16 + 1).ok_or_else(|| "unexpected contents".to_string()));
                 read.map_err(|e| eprintln!("ENGINE detailed model {} left out: {e}", k + 1)).ok()
             }).collect(),
-            (_, i) => { eprintln!("ENGINE detailed models left out: disc not recognised {:?}", i.err()); Vec::new() }
+            Err(e) => { eprintln!("ENGINE detailed models left out: {e}"); Vec::new() }
         };
         let _ = MODELS.set(models);
     });
@@ -472,7 +472,9 @@ mod tests {
     #[test]
     fn detailed_models_of_the_disc() {
         let Ok(iso) = std::env::var("FFX_ISO") else { return };
-        let mut iso = ffx_assets::iso::Iso::open_data(std::path::Path::new(&iso)).unwrap();
+        let path = std::path::Path::new(&iso);
+        ffx_assets::language_pack::prepare(path, &[]).unwrap();
+        let mut iso = ffx_assets::iso::Iso::open_data(path).unwrap();
         for k in 0..CHARACTERS as u32 {
             let d = Detailed::new(&iso.read_data(FIRST_FILE + FILE_STEP * k).unwrap(), k as u16 + 1).unwrap();
             assert!(d.plan.os.iter().all(|&b| (b as usize) < d.bones.len()));

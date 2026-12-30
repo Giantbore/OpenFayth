@@ -1,7 +1,7 @@
 //! Player menu (START then SELECT, SELECT alone where pausing is impossible, or F2): tabs on the
 //! left, lines on the right. The game is stopped while it is open; the engine redraws the same
 //! scene behind it at each change.
-use crate::{save_states, self_update, launcher::font, settings::{self, choice, corners, rule, size_value, Mods, FRAME_RATES, RESOLUTIONS}, ui_text::{self, pick}};
+use crate::{menu_help, save_states, self_update, launcher::font, settings::{self, choice, corners, rule, size_value, Mods, FRAME_RATES, RESOLUTIONS}, ui_text::{self, pick}};
 use ffx_assets::voices;
 use ffx_engine::{map::Image, sharp_font::{self, NAMES}};
 use ps2_rt::frontend::{BTN_BOTTOM, BTN_CROSS, BTN_RIGHT, BTN_LEFT, BTN_TOP, BTN_L1, BTN_R1, BTN_ROUND, BTN_SELECT, BTN_START};
@@ -17,14 +17,18 @@ const TOP: usize = 112;
 const HELP: f32 = 20.0;
 const HINT: f32 = 18.0;
 const STEP: usize = 50;
+/// Height of a tab: eight of them, the version and the preview of a save fit in the column.
+const TAB_STEP: usize = 45;
+/// Height of the installed version, in the column of the tabs.
+const VERSION_ROW: usize = 36;
 const VISIBLE: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Tab { Part, States, Graphics, Interface, Audio, Mods, Commands, Update }
+enum Tab { Part, States, Graphics, Interface, Audio, Mods, Help, Update }
 
 /// Lines of the same family, folded under one line. One family is open at a time.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Group { Quality, Shadows, Font, Difficulty, Abilities, Tempo }
+enum Group { Quality, Shadows, Font, Difficulty, Abilities, Tempo, Cheats }
 
 impl Group {
     fn lines(self) -> Vec<Line> {
@@ -37,6 +41,7 @@ impl Group {
             Group::Difficulty => vec![Enemies, EnemyHp, Damage, Defense, Encounters, Sensor],
             Group::Abilities => vec![Ap, ApAll],
             Group::Tempo => vec![Speed, Buttons, Skip],
+            Group::Cheats => std::iter::once(Gil).chain((0..Mods::NONE.cheats.len()).map(Cheat)).collect(),
         }
     }
 
@@ -50,6 +55,7 @@ impl Group {
             Group::Font => return format!("{} / 3", c.font_scope.iter().filter(|v| **v).count()),
             Group::Difficulty => [c.mods.enemies != none.enemies, c.mods.enemy_hp != none.enemy_hp, c.mods.damage != none.damage, c.mods.defense != none.defense, c.mods.encounters != none.encounters, c.mods.sensor].iter().filter(|v| **v).count(),
             Group::Abilities => [c.mods.ap != none.ap, c.mods.ap_all].iter().filter(|v| **v).count(),
+            Group::Cheats => (c.mods.gil != none.gil) as usize + c.mods.cheats.iter().filter(|v| **v).count(),
             Group::Tempo => [c.mods.speed != none.speed, c.mods.skip_value].iter().filter(|v| **v).count(),
         };
         match changed {
@@ -78,8 +84,10 @@ enum Line {
     LanguageValue,
     /// Language of the game's texts (language packs).
     TextLanguage,
-    DetailedModels, Encounters, Sensor, Enemies, EnemyHp, Damage, Defense, Ap, ApAll, Skip, Speed, Buttons,
-    /// Recall of a command: nothing to change.
+    DetailedModels, Encounters, Sensor, Enemies, EnemyHp, Damage, Defense, Ap, ApAll, Gil, /** Index in `Mods::cheats`. */ Cheat(usize), Skip, Speed, Buttons,
+    /// Page of the help.
+    Topic(usize),
+    /// Reminder: nothing to change.
     Help(&'static str, &'static str),
 }
 
@@ -92,6 +100,26 @@ fn next_in(values: &[u16], current: u16, notch: &dyn Fn(usize, usize) -> usize) 
 /// Percentage shown as a multiplier: 150 -> « × 1.5 ».
 fn times(percent: u16) -> String { if percent % 100 == 0 { format!("× {}", percent / 100) } else { format!("× {}.{}", percent / 100, percent % 100 / 10) } }
 
+/// Name and explanation of a cheat, in the order of `Mods::cheats`.
+fn cheat(k: usize) -> (&'static str, &'static str) {
+    match k {
+        0 => (pick(["Équipe invincible", "Invincible party", "Unbesiegbare Gruppe", "Squadra invincibile", "Equipo invencible"]),
+            pick(["L'équipe ne perd plus de PV en combat.", "The party loses no HP in battle.", "Die Gruppe verliert im Kampf keine HP.", "La squadra non perde PV in battaglia.", "El equipo no pierde PV en combate."])),
+        1 => (pick(["PM illimités", "Unlimited MP", "Unbegrenzte MP", "PM illimitati", "PM ilimitados"]),
+            pick(["En combat, les magies ne coûtent rien.", "In battle, spells cost nothing.", "Im Kampf kosten Zauber nichts.", "In battaglia le magie non costano nulla.", "En combate, las magias no cuestan nada."])),
+        2 => (pick(["Overdrive toujours prêt", "Overdrive always ready", "Ekstase immer bereit", "Turbo sempre pronta", "Turbo siempre listo"]),
+            pick(["La jauge de l'équipe et des chimères reste pleine.", "The gauge of the party and aeons stays full.", "Die Leiste von Gruppe und Bestia bleibt voll.", "La barra di squadra ed Eoni resta piena.", "La barra del equipo y los eones sigue llena."])),
+        3 => (pick(["Objets rares", "Rare items", "Seltene Items", "Oggetti rari", "Objetos raros"]),
+            pick(["Un ennemi qui laisse un objet laisse toujours le rare.", "An enemy that drops an item always drops the rare one.", "Lässt ein Gegner ein Item fallen, dann das seltene.", "Se un nemico lascia un oggetto, è quello raro.", "Si un enemigo suelta un objeto, es el raro."])),
+        4 => (pick(["Foudre : une seule esquive", "Lightning: dodge once", "Blitze: einmal ausweichen", "Fulmini: ne basta uno", "Rayos: basta con uno"]),
+            pick(["Évite un éclair : toutes les récompenses sont gagnées.", "Dodge one bolt: every reward is earned.", "Ein Blitz genügt für alle Belohnungen.", "Schiva un fulmine: ottieni tutti i premi.", "Esquiva un rayo y ganas todos los premios."])),
+        5 => (pick(["Papillons sans chrono", "Butterflies: no timer", "Falter ohne Zeitlimit", "Farfalle senza tempo", "Mariposas sin tiempo"]),
+            pick(["Macalania : le temps de la chasse ne s'écoule plus.", "Macalania: the time of the hunt stands still.", "Macalania: Die Zeit der Jagd bleibt stehen.", "Macalania: il tempo della caccia si ferma.", "Macalania: el tiempo de la caza se detiene."])),
+        _ => (pick(["Chocobos : course facile", "Chocobos: easy race", "Chocobos: leichtes Rennen", "Chocobo: corsa facile", "Chocobos: carrera fácil"]),
+            pick(["Un ballon retire 60 s et les oiseaux ne coûtent rien.", "A balloon takes 60 s off and birds cost nothing.", "Ein Ballon zieht 60 s ab, Vögel kosten nichts.", "Un palloncino toglie 60 s, gli uccelli non contano.", "Un globo quita 60 s y los pájaros no cuestan."])),
+    }
+}
+
 fn actions() -> [&'static str; 3] {
     [pick(["Charger", "Load", "Laden", "Carica", "Cargar"]), pick(["Remplacer", "Replace", "Ersetzen", "Sostituisci", "Reemplazar"]), pick(["Supprimer", "Delete", "Löschen", "Elimina", "Borrar"])]
 }
@@ -103,6 +131,8 @@ fn sample() -> &'static str {
 const SAMPLE_PIXELS: f32 = 28.0;
 
 /// Baseline of the first line of the help sentence.
+/// "Version 1.3.2": the same word in the five languages, but for one letter.
+fn installed() -> String { format!("{} {}", pick(["Version", "Version", "Version", "Versione", "Versión"]), crate::update::VERSION) }
 const HELP_TOP: usize = TOP + VISIBLE * STEP + 48;
 
 /// A sentence cut between words, in lines of `room` pixels.
@@ -114,6 +144,26 @@ fn wrap(t: &str, room: usize) -> Vec<String> {
         if last.is_empty() || font::text_width(&longer, HELP, false) as usize <= room { *last = longer } else { lines.push(word.into()) }
     }
     lines
+}
+
+/// L1 and R1.
+const SHOULDERS: &str = "\u{e005} \u{e006}";
+/// Letter height of the headings of the help.
+const HEADING: f32 = 22.0;
+/// Room for the page, above the buttons.
+const PAGE_BOTTOM: usize = FRAME[1] + FRAME[3] - 56;
+
+/// Texts of a page of the help: place (from the left margin, baseline), text, true for a heading.
+fn lay_out(p: &menu_help::Topic, room: usize) -> Vec<(usize, usize, String, bool)> {
+    let (mut out, mut y) = (Vec::new(), TOP + 24);
+    for (heading, text) in &p.items {
+        out.push((0, y, heading.to_string(), true));
+        // Buttons: what they do is beside them. Elsewhere the text is under its heading.
+        if p.buttons { out.push((176, y, text.to_string(), false)); y += STEP - 4; continue; }
+        for line in wrap(text, room - 2) { y += 27; out.push((0, y, line, false)); }
+        y += 44;
+    }
+    out
 }
 
 /// Small drawing of a tab, 22 pixels wide.
@@ -135,7 +185,7 @@ fn icon(b: &mut [u8], tab: Tab, x: usize, y: usize, c: [u8; 4]) {
         // An arrow down to a tray.
         Tab::Update => { bar(9, 1, 4, 8, 0.0); for k in 0..5 { bar(5 + k, 8 + k, 12 - 2 * k, 2, 0.0); } bar(2, 17, 18, 3, 1.0); }
         // A directional cross.
-        Tab::Commands => { bar(8, 1, 6, 20, 2.0); bar(1, 8, 20, 6, 2.0); }
+        Tab::Help => { font::trace_text(b, L, H, x as f32 + 4.0, y as f32 + 20.0, "?", c, 26.0, true); }
     }
 }
 
@@ -151,6 +201,9 @@ pub struct Menu {
     here_value: Option<usize>,
     /// Family whose lines are shown.
     open: Option<Group>,
+    device: menu_help::Device,
+    /// Page of the help being read.
+    page: Option<usize>,
     first_data: usize, before_value: u16,
     /// Turns since the press: a held arrow repeats.
     held_value: u32,
@@ -169,13 +222,13 @@ pub struct Menu {
 impl Menu {
     /// `window`: full screen makes sense (computer). `before_value`: buttons already pressed, to ignore until their release.
     pub fn new_value(window: bool, before_value: u16, title: bool) -> Menu {
-        Menu { window, title, tab_value: 0, here_value: Some(0), open: None, first_data: 0, before_value, held_value: 0, action: 0, confirm: false, entry_value: None, measurement: String::new(), states: save_states::list_value(), pcsx2: save_states::pcsx2_list(), preview: None }
+        Menu { window, title, tab_value: 0, here_value: Some(0), open: None, page: None, device: menu_help::Device::here(window), first_data: 0, before_value, held_value: 0, action: 0, confirm: false, entry_value: None, measurement: String::new(), states: save_states::list_value(), pcsx2: save_states::pcsx2_list(), preview: None }
     }
 
     fn tabs(&self) -> Vec<(Tab, &'static str)> {
         use Tab::*;
         let mut tabs = vec![(Part, pick(["Partie", "Game", "Spiel", "Partita", "Partida"])), (States, pick(["Sauvegardes", "Saves", "Spielstände", "Salvataggi", "Guardado"])), (Graphics, pick(["Graphismes", "Graphics", "Grafik", "Grafica", "Gráficos"])),
-            (Interface, pick(["Interface", "Interface", "Anzeige", "Interfaccia", "Interfaz"])), (Audio, pick(["Audio", "Audio", "Audio", "Audio", "Audio"])), (Mods, "Mods"), (Commands, pick(["Commandes", "Controls", "Steuerung", "Comandi", "Controles"]))];
+            (Interface, pick(["Interface", "Interface", "Anzeige", "Interfaccia", "Interfaz"])), (Audio, pick(["Audio", "Audio", "Audio", "Audio", "Audio"])), (Mods, "Mods"), (Help, pick(["Aide", "Help", "Hilfe", "Aiuto", "Ayuda"]))];
         // Last, and only while a newer version waits.
         if crate::update::newer().is_some() || self_update::offered().is_some() { tabs.push((Update, pick(["Mise à jour", "Update", "Update", "Update", "Actualizar"]))); }
         tabs
@@ -212,7 +265,7 @@ impl Menu {
                 l
             }
             Tab::Audio => (0..4).map(Volume).chain([LanguageValue]).collect(),
-            Tab::Mods => vec![DetailedModels, Family(Group::Difficulty), Family(Group::Abilities), Family(Group::Tempo)],
+            Tab::Mods => vec![DetailedModels, Family(Group::Difficulty), Family(Group::Abilities), Family(Group::Tempo), Family(Group::Cheats)],
             Tab::Update => {
                 let mut l = if self_update::offered().is_some() { vec![Update] } else { Vec::new() };
                 if let Some(v) = self_update::offered().or_else(crate::update::newer) { l.push(Help(pick(["Nouvelle version", "New version", "Neue Version", "Nuova versione", "Versión nueva"]), v)); }
@@ -220,30 +273,14 @@ impl Menu {
                 if self_update::offered().is_none() { l.push(Help(pick(["À télécharger sur", "Download it from", "Download unter", "Da scaricare su", "Descárgala en"]), "github.com/mugigi/OpenFayth")); }
                 l
             }
-            Tab::Commands => {
-                let open = pick(["Ouvrir ce menu", "Open this menu", "Dieses Menü öffnen", "Apri questo menu", "Abrir este menú"]);
-                let start_select = "\u{e00b} \u{e00c}";
-                let title = Help("\u{e00c}", pick(["Ce menu : titre, cinématiques", "This menu: title, cutscenes", "Dieses Menü: Titel, Szenen", "Questo menu: titolo, scene", "Este menú: título, escenas"]));
-                let logos = Help(ui_text::START, pick(["Passer les logos", "Skip the logos", "Logos überspringen", "Salta i loghi", "Saltar los logotipos"]));
-                if self.window {
-                    vec![Help("F2", open), title, logos,
-                        Help(start_select, pick(["Ouvrir ce menu (manette)", "Open this menu (pad)", "Menü öffnen (Controller)", "Apri il menu (controller)", "Abrir el menú (mando)"])),
-                        Help("F6", pick(["Nouvelle sauvegarde rapide", "New quick save", "Neuer Schnellspeicherstand", "Nuovo salvataggio rapido", "Nuevo guardado rápido"])),
-                        Help("F11", pick(["Plein écran", "Full screen", "Vollbild", "Schermo intero", "Pantalla completa"])),
-                        Help("F5", pick(["État daté, à envoyer en cas de bug", "Dated state, to send with a bug report", "Datierter Stand für Fehlerberichte", "Stato datato da inviare per i bug", "Estado con fecha para informar errores"])),
-                        Help(pick(["Échap", "Esc", "Esc", "Esc", "Esc"]), pick(["Quitter le jeu", "Quit the game", "Spiel beenden", "Esci dal gioco", "Salir del juego"]))]
-                } else {
-                    vec![Help(start_select, open), title, logos,
-                        Help("\u{e00b} \u{e00c}", pick(["Tenus 2 secondes : quitter le jeu", "Held 2 seconds: quit the game", "2 s halten: Spiel beenden", "Tenuti 2 secondi: esci dal gioco", "Mantenidos 2 s: salir del juego"]))]
-                }
-            }
+            Tab::Help => (0..menu_help::topics(self.device).len()).map(Topic).collect(),
         }
     }
 
     fn change_tab(&mut self, step: usize) -> NextValue {
         let n = self.tabs().len();
         self.tab_value = (self.tab_value + step) % n;
-        (self.first_data, self.confirm, self.action, self.open) = (0, false, 0, None);
+        (self.first_data, self.confirm, self.action, self.open, self.page) = (0, false, 0, None, None);
         if self.here_value.is_some() { self.here_value = Some(0); }
         NextValue::Redraw
     }
@@ -278,6 +315,13 @@ impl Menu {
             if press_value(BTN_RIGHT | BTN_CROSS) { self.here_value = Some(0); return NextValue::Redraw; }
             return NextValue::NothingValue;
         };
+        if let Some(page) = self.page {
+            let n = menu_help::topics(self.device).len();
+            // Up and down turn the pages; the list follows.
+            let page = if press_value(BTN_ROUND | BTN_CROSS | BTN_LEFT) { None } else if press_value(BTN_TOP) { Some((page + n - 1) % n) } else if press_value(BTN_BOTTOM | BTN_RIGHT) { Some((page + 1) % n) } else { return NextValue::NothingValue };
+            (self.here_value, self.page) = (page.or(Some(here_value)), page);
+            return NextValue::Redraw;
+        }
         if press_value(BTN_ROUND) {
             // Back: the question, then the open family, then the tabs.
             if !std::mem::take(&mut self.confirm) && !self.fold() { self.here_value = None; }
@@ -333,6 +377,8 @@ impl Menu {
             Line::DetailedModels => c.mods.detailed = !c.mods.detailed,
             Line::Sensor => c.mods.sensor = !c.mods.sensor,
             Line::ApAll => c.mods.ap_all = !c.mods.ap_all,
+            Line::Gil => c.mods.gil = next_in(&Mods::MULTIPLIERS, c.mods.gil, &notch),
+            Line::Cheat(k) => c.mods.cheats[*k] = !c.mods.cheats[*k],
             Line::Damage => c.mods.damage = next_in(&Mods::MULTIPLIERS, c.mods.damage, &notch),
             Line::Defense => c.mods.defense = next_in(&Mods::MULTIPLIERS, c.mods.defense, &notch),
             Line::Ap => c.mods.ap = next_in(&Mods::MULTIPLIERS, c.mods.ap, &notch),
@@ -346,6 +392,7 @@ impl Menu {
             Line::State(_) if !valid => { (self.action, self.confirm) = (notch(self.action, actions().len()), false); return NextValue::Redraw; }
             // To the left of a line without a value: back to the tabs.
             _ if left_value => { (self.here_value, self.confirm) = (None, false); return NextValue::Redraw; }
+            Line::Topic(k) => { self.page = Some(*k); return NextValue::Redraw; }
             _ if !valid => return NextValue::NothingValue,
             Line::Buttons => { self.entry_value = Some((false, 0)); return NextValue::Redraw; }
             Line::Measurement => return NextValue::Measurement,
@@ -428,6 +475,7 @@ impl Menu {
         let japanese = pick(["Japonais", "Japanese", "Japanisch", "Giapponese", "Japonés"]);
         let combination = pick(["Combinaison", "Button combo", "Tastenkombination", "Combinazione", "Combinación"]);
         let (name_value, value, help, change) = match l {
+            Line::Topic(k) => { let t = menu_help::topics(self.device).swap_remove(*k); (t.name.into(), "▸".into(), t.about, false) }
             Line::Family(g) => {
                 let (name, help) = match g {
                     Group::Quality => (pick(["Qualité de l'image", "Image quality", "Bildqualität", "Qualità dell'immagine", "Calidad de imagen"]),
@@ -440,6 +488,8 @@ impl Menu {
                         pick(["Force et PV des ennemis, dégâts, défense, combats aléatoires.", "Enemy strength and HP, damage, defense, random battles.", "Gegnerstärke und -HP, Schaden, Abwehr, Zufallskämpfe.", "Forza e PV dei nemici, danni, difesa, scontri casuali.", "Fuerza y PV enemigos, daño, defensa, combates aleatorios."])),
                     Group::Abilities => (pick(["Points de Compétences", "Ability Points", "Abilitypunkte", "Punti Abilità", "Puntos de habilidad"]),
                         pick(["Quantité gagnée, et qui en reçoit.", "How many are earned, and by whom.", "Wie viele es gibt, und wer sie erhält.", "Quanti se ne ottengono, e chi li riceve.", "Cuántos se ganan, y quién los recibe."])),
+                    Group::Cheats => (pick(["Triche", "Cheats", "Cheats", "Trucchi", "Trucos"]),
+                        pick(["Gils, overdrives, invincibilité, mini-jeux sans la corvée.", "Gil, overdrives, invincibility, minigames made easy.", "Gil, Ekstasen, Unbesiegbarkeit, leichte Minispiele.", "Guil, Turbo, invincibilità, minigiochi facili.", "Guiles, Turbos, invencibilidad, minijuegos fáciles."])),
                     Group::Tempo => (pick(["Vitesse et cinématiques", "Speed and cutscenes", "Tempo und Sequenzen", "Velocità e filmati", "Velocidad y escenas"]),
                         pick(["Accélérer le jeu, passer les cinématiques.", "Speed the game up, skip the cutscenes.", "Spiel beschleunigen, Sequenzen überspringen.", "Accelerare il gioco, saltare i filmati.", "Acelerar el juego, saltar las escenas."])),
                 };
@@ -454,8 +504,8 @@ impl Menu {
             Line::Update => {
                 use self_update::State;
                 let name = pick(["Mettre à jour : {v}", "Update to {v}", "Update auf {v}", "Aggiorna alla {v}", "Actualizar a {v}"]).replace("{v}", self_update::offered().unwrap_or_default());
-                let download = pick(["Télécharge la nouvelle version. Elle ne sera installée qu'avec votre accord.", "Downloads the new version. It is installed only when you say so.",
-                    "Lädt die neue Version. Installiert wird erst auf Ihr Ja.", "Scarica la nuova versione. Si installa solo se lo vuoi.", "Descarga la versión nueva. Solo se instala si tú quieres."]);
+                let download = pick(["Télécharge la nouvelle version. Elle ne sera installée qu'avec ton accord.", "Downloads the new version. It is installed only when you say so.",
+                    "Lädt die neue Version. Installiert wird erst auf dein Ja.", "Scarica la nuova versione. Si installa solo se lo vuoi.", "Descarga la versión nueva. Solo se instala si tú quieres."]);
                 let (name, value, help) = match self_update::state() {
                     State::Idle => (name, String::new(), download),
                     State::Downloading(percent) => (name, format!("{percent} %"), pick(["Téléchargement : vous pouvez continuer à jouer.", "Downloading: you can go on playing.",
@@ -522,7 +572,7 @@ impl Menu {
                     pick(["Textes des menus et des combats. Non : lettres d'origine.", "Menu and battle texts. No: original letters.", "Menü- und Kampftexte. Nein: Originalschrift.", "Testi di menu e lotte. No: lettere originali.", "Textos de menús y combates. No: letras originales."]),
                     pick(["Mots dessinés (PAUSE, RATÉ...), chiffres des dégâts, symboles.", "Drawn words (PAUSE, MISS...), damage numbers, symbols.", "Gezeichnete Wörter, Schadenszahlen, Symbole.", "Parole disegnate, numeri dei danni, simboli.", "Palabras dibujadas, cifras de daño, símbolos."])][*i], true),
             Line::Updates => (pick(["Chercher les mises à jour", "Check for updates", "Nach Updates suchen", "Cerca aggiornamenti", "Buscar actualizaciones"]), yes(c.updates),
-                pick(["Au démarrage. Rien n'est installé sans votre accord.", "At startup. Nothing is installed without your yes.", "Beim Start. Ohne Ihr Ja wird nichts installiert.", "All'avvio. Nulla è installato senza il tuo sì.", "Al iniciar. Nada se instala sin tu permiso."]), true),
+                pick(["Au démarrage. Rien n'est installé sans ton accord.", "At startup. Nothing is installed without your yes.", "Beim Start. Ohne dein Ja wird nichts installiert.", "All'avvio. Nulla è installato senza il tuo sì.", "Al iniciar. Nada se instala sin tu permiso."]), true),
             Line::MenuHint => (pick(["Rappel du menu au démarrage", "Menu reminder at startup", "Menü-Hinweis beim Start", "Promemoria del menu all'avvio", "Aviso del menú al iniciar"]), yes(c.menu_hint),
                 pick(["Pendant le logo Square : la touche qui ouvre ce menu.", "During the Square logo: the button that opens this menu.", "Beim Square-Logo: die Taste, die dieses Menü öffnet.", "Durante il logo Square: il tasto che apre questo menu.", "Durante el logotipo de Square: el botón que abre este menú."]), true),
             Line::Fps => (pick(["Afficher les FPS", "Show FPS", "FPS anzeigen", "Mostra FPS", "Mostrar FPS"]), corners()[c.fps as usize].into(),
@@ -572,6 +622,12 @@ impl Menu {
                 pick(["Points de Compétences multipliés à la fin du combat.", "Ability Points multiplied at the end of a battle.", "Abilitypunkte am Kampfende vervielfacht.", "Punti Abilità moltiplicati a fine scontro.", "Puntos de habilidad multiplicados tras el combate."]), true),
             Line::ApAll => (pick(["PC pour toute l'équipe", "AP for the whole team", "AP für alle", "PA a tutta la squadra", "PH para todo el equipo"]), yes(c.mods.ap_all),
                 pick(["Les absents du combat gagnent aussi les Points de Compétences.", "Those who did not fight earn Ability Points too.", "Auch wer nicht kämpft, erhält Abilitypunkte.", "Anche chi non combatte ottiene i Punti Abilità.", "Quienes no lucharon también ganan los puntos."]), true),
+            Line::Gil => (pick(["Gils gagnés", "Gil earned", "Erhaltene Gil", "Guil ottenuti", "Guiles ganados"]), times(c.mods.gil),
+                pick(["Multipliés à la fin de chaque combat.", "Multiplied at the end of each battle.", "Am Ende jedes Kampfes vervielfacht.", "Moltiplicati alla fine di ogni scontro.", "Multiplicados al final de cada combate."]), true),
+            Line::Cheat(k) => {
+                let (name, about) = cheat(*k);
+                (name, yes(c.mods.cheats[*k]), about, true)
+            }
             Line::Skip => (pick(["Passer les cinématiques", "Skip cutscenes", "Sequenzen überspringen", "Salta filmati", "Saltar escenas"]), yes(c.mods.skip_value),
                 pick(["Maintenir \u{e001} une seconde : écran noir jusqu'à la suite du jeu.", "Hold \u{e001} for one second: black screen until play resumes.", "\u{e001} 1 s halten: schwarzes Bild bis zum Weiterspielen.", "Tieni \u{e001} 1 s: schermo nero fino al gioco.", "Mantén \u{e001} 1 s: pantalla negra hasta seguir jugando."]), true),
             Line::Speed => (pick(["Accélérer le jeu", "Speed up the game", "Spiel beschleunigen", "Accelera il gioco", "Acelerar el juego"]), c.mods.speed_name().into(),
@@ -595,11 +651,24 @@ impl Menu {
 
     /// Bottom line: the buttons of the menu, and what they do.
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        let mut hints = self.pad_hints();
+        // Without a pad: the keys, instead of the buttons of the pad.
+        if self.device == menu_help::Device::Keyboard {
+            hints.retain(|h| h.0 != SHOULDERS);
+            for h in &mut hints { h.0 = match h.0 { ui_text::CROSS => "X", ui_text::CIRCLE => "C", b => b }; }
+        }
+        hints
+    }
+
+    fn pad_hints(&self) -> Vec<(&'static str, &'static str)> {
         let ok = pick(["valider", "confirm", "OK", "ok", "OK"]);
         let tab = pick(["onglet", "tab", "Reiter", "scheda", "pestaña"]);
+        if self.page.is_some() {
+            return vec![(ui_text::UP_DOWN, pick(["autre page", "other page", "andere Seite", "altra pagina", "otra página"])), (ui_text::CIRCLE, pick(["retour", "back", "zurück", "indietro", "atrás"])), (SHOULDERS, tab)];
+        }
         match self.here_value {
             None => vec![(ui_text::UP_DOWN, tab), (ui_text::CROSS, pick(["entrer", "enter", "öffnen", "entra", "entrar"])), (ui_text::CIRCLE, pick(["fermer", "close", "schließen", "chiudi", "cerrar"]))],
-            Some(_) => vec![(ui_text::UP_DOWN, pick(["choisir", "select", "wählen", "scegli", "elegir"])), (ui_text::CROSS, ok), (ui_text::CIRCLE, pick(["retour", "back", "zurück", "indietro", "atrás"])), ("\u{e005} \u{e006}", tab)],
+            Some(_) => vec![(ui_text::UP_DOWN, pick(["choisir", "select", "wählen", "scegli", "elegir"])), (ui_text::CROSS, ok), (ui_text::CIRCLE, pick(["retour", "back", "zurück", "indietro", "atrás"])), (SHOULDERS, tab)],
         }
     }
 
@@ -609,7 +678,7 @@ impl Menu {
         Some(match line_value {
             Line::Outlines => c.smooth, Line::Pack => c.hd, Line::Shadows => c.shadows_value, Line::FullScreen => full_screen,
             Line::ShadowsOnCharacters => c.shadow.on_characters, Line::ShadowsCharacters => c.shadow.of_characters, Line::ShadowsScenery => c.shadow.of_scenery,
-            Line::FontScope(i) => c.font_scope[*i], Line::Sensor => c.mods.sensor, Line::DetailedModels => c.mods.detailed, Line::ApAll => c.mods.ap_all, Line::Updates => c.updates, Line::MenuHint => c.menu_hint, Line::Skip => c.mods.skip_value,
+            Line::FontScope(i) => c.font_scope[*i], Line::Sensor => c.mods.sensor, Line::DetailedModels => c.mods.detailed, Line::ApAll => c.mods.ap_all, Line::Cheat(k) => c.mods.cheats[*k], Line::Updates => c.updates, Line::MenuHint => c.menu_hint, Line::Skip => c.mods.skip_value,
             _ => return None,
         })
     }
@@ -631,19 +700,28 @@ impl Menu {
         font::rounded_frame(&mut b, L, H, x0 + 1, y0 + 1, l - 2, h - 2, 20.0, 2.0, [70, 98, 150, 255]);
         text_value(&mut b, x0 + 26, y0 + 54, "OpenFayth", WHITE, 28.0, true);
         for (i, (tab, name_value)) in self.tabs().iter().enumerate() {
-            let y = TOP + i * STEP;
+            // Under the last tab that is always there: the installed version, then the update if there is one.
+            let y = TOP + i * TAB_STEP + if *tab == Tab::Update { VERSION_ROW } else { 0 };
+            if *tab == Tab::Help { text_value(&mut b, x0 + 62, y + TAB_STEP + 22, &installed(), PALE, HINT, false); }
             let here = i == self.tab_value;
             if here {
-                font::fill_rounded(&mut b, L, H, x0 + 12, y, COLUMN - 24, STEP - 6, 10.0, if self.here_value.is_none() { CHOSEN } else { [27, 40, 72, 255] });
-                font::fill_rounded(&mut b, L, H, x0 + 12, y + 10, 5, STEP - 26, 2.0, ACCENT);
+                font::fill_rounded(&mut b, L, H, x0 + 12, y, COLUMN - 24, TAB_STEP - 6, 10.0, if self.here_value.is_none() { CHOSEN } else { [27, 40, 72, 255] });
+                font::fill_rounded(&mut b, L, H, x0 + 12, y + 10, 5, TAB_STEP - 26, 2.0, ACCENT);
             }
             icon(&mut b, *tab, x0 + 28, y + 11, if here { ACCENT } else { PALE });
             text_value(&mut b, x0 + 62, y + 30, name_value, if here { WHITE } else { PALE }, 22.0, here);
         }
         let (left_value, right_value) = (x0 + COLUMN + 20, x0 + l - 24);
-        text_value(&mut b, left_value + 12, y0 + 54, self.tabs()[self.tab_value].1, WHITE, 28.0, true);
+        let page = self.page.and_then(|k| menu_help::topics(self.device).into_iter().nth(k));
+        text_value(&mut b, left_value + 12, y0 + 54, page.as_ref().map_or(self.tabs()[self.tab_value].1, |p| p.name), WHITE, 28.0, true);
         font::fill_rect(&mut b, L, H, left_value + 12, y0 + 72, right_value - left_value - 24, 1, [48, 66, 104, 255]);
-        let lines_value = self.lines_value();
+        if let Some(p) = &page {
+            for (x, y, t, heading) in lay_out(p, right_value - left_value - 24) {
+                let (c, size) = if heading { (ACCENT, HEADING) } else { ([214, 226, 244, 255], HELP) };
+                text_value(&mut b, left_value + 12 + x, y, &t, c, size, heading);
+            }
+        }
+        let lines_value = if page.is_some() { Vec::new() } else { self.lines_value() };
         for (rank, (i, line_value)) in lines_value.iter().enumerate().skip(self.first_data).take(VISIBLE).enumerate() {
             let y = TOP + rank * STEP;
             let here_value = self.here_value == Some(i);
@@ -679,7 +757,7 @@ impl Menu {
             font::fill_rounded(&mut b, L, H, right_value + 6, TOP, 8, rail, 4.0, [32, 46, 78, 255]);
             font::fill_rounded(&mut b, L, H, right_value + 6, y, 8, cursor, 4.0, [118, 152, 208, 255]);
         }
-        font::fill_rect(&mut b, L, H, left_value + 12, HELP_TOP - 34, right_value - left_value - 24, 1, [48, 66, 104, 255]);
+        if page.is_none() { font::fill_rect(&mut b, L, H, left_value + 12, HELP_TOP - 34, right_value - left_value - 24, 1, [48, 66, 104, 255]); }
         let chosen_value = self.here_value.and_then(|i| lines_value.get(i)).cloned();
         if let Some(l) = &chosen_value { let (.., help, _) = self.texts(l, full_screen); 
             for (k, line) in wrap(help, right_value - left_value - 24).iter().enumerate() { text_value(&mut b, left_value + 12, HELP_TOP + 26 * k, line, [186, 204, 232, 255], HELP, false); }
@@ -689,7 +767,7 @@ impl Menu {
         if let (Some(view_value), Some(l)) = (view_value, chosen_value.clone()) {
             if self.preview.as_ref().map(|a| &a.0) != Some(&l) { self.preview = Some((l, save_states::thumbnail(&view_value))); }
             if let Some(v) = self.preview.as_ref().and_then(|a| a.1.as_ref()) {
-                let (x, y) = (x0 + (COLUMN - v.l) / 2, TOP + self.tabs().len() * STEP + 4);
+                let (x, y) = (x0 + (COLUMN - v.l) / 2, TOP + self.tabs().len() * TAB_STEP + VERSION_ROW + 4);
                 for j in 0..v.h { for i in 0..v.l {
                     let (o, s) = (4 * ((y + j) * L + x + i), 3 * (j * v.l + i));
                     b[o..o + 3].copy_from_slice(&v.rgb[s..s + 3]);
@@ -773,8 +851,22 @@ mod tests {
                 for tab in 0..m.tabs().len() {
                     (m.tab_value, m.first_data, m.here_value) = (tab, 0, None);
                     check("tab", m.tabs()[tab].1, 22.0, true, COLUMN - 62 - 16);
+                    check("version", &installed(), HINT, false, COLUMN - 62 - 16);
                     check("title", m.tabs()[tab].1, 28.0, true, right_value - left_value - 24);
                     hints(&m, &mut check);
+                    if m.tabs()[tab].0 == Tab::Help {
+                        use menu_help::Device::*;
+                        for (k, p) in [Keyboard, Pad, Handheld, Android].into_iter().flat_map(|d| menu_help::topics(d).into_iter().enumerate()).collect::<Vec<_>>().iter() {
+                            let k = *k;
+                            m.page = Some(k);
+                            hints(&m, &mut check);
+                            check("page", p.name, 28.0, true, right_value - left_value - 24);
+                            for (x, y, t, heading) in lay_out(p, right_value - left_value - 24) {
+                                check("page text", &t, if heading { HEADING } else { HELP }, heading, if y > PAGE_BOTTOM { 0 } else if heading && p.buttons { 164 } else { right_value - left_value - 24 - x });
+                            }
+                        }
+                        m.page = None;
+                    }
                     // Every family open, one after the other: their lines and all the others are measured.
                     let families: Vec<Group> = m.closed_lines().into_iter().filter_map(|l| match l { Line::Family(g) => Some(g), _ => None }).collect();
                     for family in std::iter::once(None).chain(families.into_iter().map(Some)) {
@@ -848,10 +940,10 @@ mod tests {
         // The difficulty family opens on its line, and Circle closes it from any of its lines.
         m.here_value = Some(1);
         press(&mut m, BTN_CROSS);
-        assert_eq!((m.lines_value().len(), m.here_value), (10, Some(1)));
+        assert_eq!((m.lines_value().len(), m.here_value), (11, Some(1)));
         press(&mut m, BTN_BOTTOM); press(&mut m, BTN_BOTTOM); m.image(false);
         press(&mut m, BTN_ROUND);
-        assert_eq!((m.lines_value().len(), m.here_value), (4, Some(1)));
+        assert_eq!((m.lines_value().len(), m.here_value), (5, Some(1)));
         m.unfold(Group::Tempo);
         m.here_value = m.lines_value().iter().position(|l| matches!(l, Line::Buttons));
         for (b, expected) in [(BTN_START, "\u{e003} \u{e008}"), (BTN_TOP, "\u{e003} \u{e008}"), (BTN_L1 | BTN_ROUND, "\u{e002} \u{e005}")] {
