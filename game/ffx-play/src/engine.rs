@@ -49,7 +49,7 @@ pub struct ScreenSdl {
     interval: unsafe extern "C" fn(i32) -> i32,
     exchange: unsafe extern "C" fn(*mut std::ffi::c_void),
     bind: unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32,
-    context: std::cell::Cell<*mut std::ffi::c_void>,
+    context: std::cell::Cell<*mut std::ffi::c_void>, /** Waits for the screen. */ locked: std::cell::Cell<bool>,
 }
 
 /// The window has a new drawing surface: the engine thread must attach its context to it (Android, back from the home screen).
@@ -67,6 +67,7 @@ impl ScreenSdl {
             self.context.set((self.create_value)(self.window));
             if self.context.get().is_null() { return Err("SDL_GL_CreateContext: OpenGL ES 3.0 refused".into()); }
             (self.interval)(1);
+            self.locked.set(true);
             Engine::with_context_gl(|name_value| std::ffi::CString::new(name_value).map_or(std::ptr::null(), |n| (self.address_value)(n.as_ptr()) as *const _))
         }
     }
@@ -107,7 +108,7 @@ pub fn display_value(lib: &libloading::Library, window: *mut std::ffi::c_void) -
         // SAFETY: public SDL2 signatures; the library stays loaded for the whole game.
         return unsafe { Some(Display::Gl(ScreenSdl { window, create_value: *lib.get(b"SDL_GL_CreateContext\0").ok()?, address_value: *lib.get(b"SDL_GL_GetProcAddress\0").ok()?,
             interval: *lib.get(b"SDL_GL_SetSwapInterval\0").ok()?, exchange: *lib.get(b"SDL_GL_SwapWindow\0").ok()?,
-            bind: *lib.get(b"SDL_GL_MakeCurrent\0").ok()?, context: std::cell::Cell::new(std::ptr::null_mut()) })) };
+            bind: *lib.get(b"SDL_GL_MakeCurrent\0").ok()?, context: std::cell::Cell::new(std::ptr::null_mut()), locked: std::cell::Cell::new(true) })) };
     }
     handles_sdl(lib, window).map(Display::System)
 }
@@ -127,7 +128,20 @@ struct File2d { quads: Vec<ElementInterface>, images: Vec<(usize, map::Image)>, 
 
 /// Picture slots of an `Interface`: 0 = white, then in sending order; a freed slot will be reused.
 #[derive(Default)]
-struct Slots { sent: usize, free_value: Vec<usize>, layers: std::collections::HashMap<BackgroundKey, usize> }
+struct Slots { sent: usize, free_value: Vec<usize>, layers: std::collections::HashMap<BackgroundKey, usize>, /** Layers shown as they are while their crisp version is made. */ crisp: Vec<(BackgroundKey, mpsc::Receiver<map::Image>)> }
+
+/// Makes the crisp version of a picture without holding up the game: several tenths of a second on a small processor.
+fn crisp_later(image: &map::Image) -> Option<mpsc::Receiver<map::Image>> {
+    /// One at a time: a screen with several layers must not take all the cores.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let source = map::Image { width_value: image.width_value, height_value: image.height_value, rgba: image.rgba.clone(), key_value: Default::default(), name_value: None };
+    let (sending, received) = mpsc::channel();
+    std::thread::Builder::new().name("crisp".into()).spawn(move || {
+        let _turn = TURN.lock();
+        let _ = sending.send(ffx_engine::enlarge::crisp(&source));
+    }).ok()?;
+    Some(received)
+}
 
 impl Slots {
     fn send_value(&mut self, image: map::Image, file: &mut File2d) -> usize {
@@ -142,13 +156,21 @@ impl Slots {
     fn layers(&mut self, ram: &[u8], layers: &[backdrops::Layer], after_3d: bool, file: &mut File2d) {
         let free_value = &mut self.free_value;
         self.layers.retain(|key_value, n| { let guard_value = layers.iter().any(|c| c.key_value == *key_value); if !guard_value { free_value.push(*n); } guard_value });
+        let places = &self.layers;
+        self.crisp.retain(|(key_value, received)| {
+            let Some(&n) = places.get(key_value) else { return false };
+            match received.try_recv() {
+                Ok(image) => { file.images.push((n, image)); false }
+                Err(e) => e == mpsc::TryRecvError::Empty,
+            }
+        });
         for c in layers.iter().filter(|c| c.after_3d == after_3d) {
             let atlas = match self.layers.get(&c.key_value) {
                 Some(&n) => n,
                 None => {
-                    let Some(mut image) = backdrops::decode_layer(ram, c) else { continue };
-                    // Logos and title screen: crisp outlines when the picture is larger than the original.
-                    if settings::choice().lines_value > 720 && front_screen().is_some() { image = ffx_engine::enlarge::crisp(&image); }
+                    let Some(image) = backdrops::decode_layer(ram, c) else { continue };
+                    // Logos and title screen: crisp outlines when the picture is larger than the original, unless the texture pack has its own.
+                    if settings::choice().lines_value > 720 && image.name_value.is_none() && front_screen().is_some() { self.crisp.extend(crisp_later(&image).map(|r| (c.key_value, r))); }
                     let n = self.send_value(image, file);
                     self.layers.insert(c.key_value, n);
                     n
@@ -166,7 +188,8 @@ struct Tracking2 { before_value: Slots, after: Slots, shapes: Option<(u64, Optio
 impl Tracking2 {
     /// Spherier open: its state, and a copy of the memory when its geometry has to be built.
     fn sphere_grid_value(&mut self, ram: &[u8]) -> Option<(sphere_grid::State, Option<Vec<u8>>)> {
-        let state_value = if sphere_grid::open_value(ram) { sphere_grid::State::from_ram(ram) } else { None };
+        let mut state_value = if sphere_grid::open_value(ram) { sphere_grid::State::from_ram(ram) } else { None };
+        if let Some(e) = &mut state_value { e.effects = ffx_rewritten::engine_hooks::with_sphere_grid(|calls| if calls.is_empty() { Vec::new() } else { spells::read_sprites(ram, calls) }); }
         let key_value = state_value.as_ref().map(sphere_grid::fingerprint);
         let new_value = key_value != self.plan_sphere_grid;
         self.plan_sphere_grid = key_value;
@@ -581,6 +604,7 @@ impl Thread {
             r.recv().map_err(|_| self.failure())
         };
         let mut resume = String::new();
+        let mut report = format!("OpenFayth {}, picture {vbl}\n{}\n", crate::update::VERSION, std::fs::read_to_string(settings::file_value()).unwrap_or_default());
         let result = (|| -> Result<(), String> {
             for (rank, (name_value, choice, without)) in trials.into_iter().enumerate() {
                 settings::rule_time(choice);
@@ -593,13 +617,17 @@ impl Thread {
                 let (cpu2, images2) = wait()?;
                 let done_value = (images2 - images).max(1) as f64;
                 let ms = start_data.elapsed().as_secs_f64() * 1e3 / done_value;
-                eprintln!("BENCH {name_value}: {ms:.2} ms per frame, including {:.2} ms CPU preparation ({done_value} frames)", (cpu2 - cpu).as_secs_f64() * 1e3 / done_value);
+                let line = format!("{name_value}: {ms:.2} ms per frame, including {:.2} ms CPU preparation ({done_value} frames)", (cpu2 - cpu).as_secs_f64() * 1e3 / done_value);
+                eprintln!("BENCH {line}");
+                report += &(line + "\n");
                 if rank == 0 { resume = format!("{ms:.0} {}", crate::ui_text::pick(["ms per frame", "ms per frame", "ms pro Bild", "ms per immagine", "ms por imagen"])); }
             }
             Ok(())
         })();
         REMOVED.store(0, Ordering::Relaxed);
         settings::rule_time(depart);
+        // Beside the settings, whether or not the player keeps the logs.
+        if let Err(e) = std::fs::write(settings::file_value().with_file_name("speed_test.txt"), report) { eprintln!("BENCH not written: {e}"); }
         result.map(|_| resume)
     }
 }
@@ -864,8 +892,11 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
     eprintln!("ENGINE native: {}; scene {}x{}; {}", engine_value.name_value, scene.width_value, scene.height_value, if screen.is_some() || with_sdl { "window" } else { "offscreen" });
     let anime = SceneryAnime::new_value(&engine_value)?;
     let mut effects_layer = Effects::new_value(&engine_value);
+    let mut half_effects: Option<ffx_engine::half_effects::HalfEffects> = None;
     // Guards even when the displayed picture is a frozen scene over the spherier: the game does not return them.
     let (mut plan_sphere_grid, mut memory_sphere_grid) = (None::<SphereGrid>, None::<Vec<u8>>);
+    // Particle effects of the sphere grid: textures read the first time one is played.
+    let (mut grid_layer, mut grid_textures) = (None::<Effects>, None::<Textures>);
     let (mut spells_layer, mut textures_sorts) = (Effects::new_value(&engine_value), None::<Textures>);
     // Everything is created in advance: a shader prepared in the middle of a fight makes pictures jump on small machines.
     let depart_shaders = std::time::Instant::now();
@@ -894,7 +925,10 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
     // Tests: `FFX_ENGINE_WITHOUT` removes layers (f 2D backgrounds, d scenery, p characters, t translucent scenery, e effects, s spells, i interface).
     let without = std::env::var("FFX_ENGINE_WITHOUT").unwrap_or_default();
     let show_value = |layer_value: char| !without.contains(layer_value) && REMOVED.load(Ordering::Relaxed) & bit(layer_value) == 0;
-    let mut next_here = NextValue::new_data(progress, if with_sdl { 60 } else { smooth_motion::UNLIMITED });
+    /// Pictures the card may have in hand: one being drawn, one waiting.
+    const ON_CARD: usize = 2;
+    let mut on_card = std::collections::VecDeque::new();
+    let mut next_here = NextValue::new_data(progress);
     let mut presentation = ModePresentation::Mailbox;
     while let Some(Work { request_value, finished_value }) = next_here.next_value(&received) {
         let _finished: Vec<Finished> = (0..finished_value).map(|_| Finished(progress)).collect();
@@ -1080,6 +1114,11 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
                     eprintln!("ENGINE sphere grid opened (vbl {})", d.vbl);
                 }
                 if let Some(s) = &mut plan_sphere_grid { s.rule(&engine_value, state_value); }
+                if !state_value.effects.is_empty() && grid_textures.is_none() {
+                    grid_textures = Some(iso.read_data(sphere_grid::IMAGES_FILE).map_err(|e| e.to_string()).and_then(|o| Textures::of_file(&o))
+                        .map_err(|e| eprintln!("ENGINE sphere grid effects: {e}")).unwrap_or_default());
+                }
+                if let Some(t) = &grid_textures { grid_layer.get_or_insert_with(|| Effects::new_value(&engine_value)).prepare(&engine_value, t, &state_value.effects, SCREEN); }
             }
         }
         let plan_sphere_grid = plan_sphere_grid.as_ref().filter(|_| d.state_value.sphere_grid_value.is_some());
@@ -1103,6 +1142,9 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         let (filter_value, under_filters) = if enlarge { (true, depart) } else { (filter_value, under_filters) };
         let plans = d.state_value.post.setting_at_point;
         let blur = d.state_value.post.blur.is_some();
+        // The game's next picture reads this one again: the texts of the corners, which are not the game's, go on it after the copy.
+        let read_again = !d.between && (blur || blur_spells || previous_mist);
+        let end_texts = if read_again && on_top > 0 { (d.state_value.texts.quads.len() - on_top) as u32 } else { u32::MAX };
         // Realistic shadows: map seen from the light, then full-screen pass after the opaques. A painted scenery has no floor
         // in 3D: it keeps the game's shadows.
         let with_shadows = choice.shadows_value && d.state_value.scene_3d && !d.state_value.scenery_value.scenery_off && backgrounds.0.empty_between(0..u32::MAX) && d.state_value.post.fixed_color().is_none() && {
@@ -1110,6 +1152,8 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
             o.prepare(&engine_value, choice.shadow, scene.height_value, &d.state_value.view_value, c.map(|c| (&anime, &c.scenery_value, &d.state_value.scenery_value)), &d.state_value.characters_value, &characters_value)
         };
         characters_value.without_game_shadows = with_shadows && choice.shadow.of_characters;
+        // Spray of a waterfall, mist: drawn aside at half the size, then added.
+        let aside = with_effects && show_value('e') && d.state_value.scene_3d && !d.state_value.scenery_value.scenery_off && effects_layer.heavy([scene.width_value, scene.height_value]);
         // `opaque`: scenery and characters; `rest`: what is drawn over the shadows.
         let part_3d = |p: &mut wgpu::RenderPass, opaque: bool, rest: bool| {
             if d.state_value.scene_3d {
@@ -1125,7 +1169,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
             // Painted scenery: after the characters, like `Yn_DrawScene`. A halo is added on them without hiding them.
             if show_value('f') { backgrounds.0.draw_value(p); }
             if show_value('p') { characters_value.draw_after_scenery(&engine_value, p); }
-            if with_effects && show_value('e') && !d.state_value.scenery_value.scenery_off { effects_layer.draw_value(&engine_value, p); }
+            if with_effects && !aside && show_value('e') && !d.state_value.scenery_value.scenery_off { effects_layer.draw_value(&engine_value, p); }
             }
         };
         let background_3d = |p: &mut wgpu::RenderPass| part_3d(p, !with_shadows, true);
@@ -1151,19 +1195,20 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
                 start_data = plateau;
                 texts.0.draw_between(p, 0..plateau);
                 s.draw_value(p);
+                if let Some(e) = &grid_layer { e.draw_value(&engine_value, p); }
             } else if let (true, Some(r)) = (with_rolls, &rolls_layer) {
                 start_data = plateau;
                 texts.0.draw_between(p, 0..plateau);
                 r.draw_value(&engine_value, p);
             }
-            texts.0.draw_between(p, start_data..if filter_value { under_filters } else { u32::MAX });
+            texts.0.draw_between(p, start_data..if filter_value { under_filters.min(end_texts) } else { end_texts });
         };
         let mist_in_pass = |p: &mut wgpu::RenderPass, mist: &Effects| {
             if with_mist && !mist_cut { mist.draw_value(&engine_value, p); }
         };
         // `over` with nothing to draw: no pass for it.
         let nothing_over = !with_video && plan_sphere_grid.is_none() && !(with_rolls && rolls_layer.is_some())
-            && texts.0.empty_between(0..if filter_value { under_filters } else { u32::MAX });
+            && texts.0.empty_between(0..if filter_value { under_filters.min(end_texts) } else { end_texts });
         // A single pass if possible: each cut costs on console GPUs. It is cut to copy the picture
         // (haze, crystals) and to read the depth (halos). The depth is only kept if the rest uses it.
         // Black or white held by a fade: the scene is invisible, it is not drawn. Unless a photo needs it, or
@@ -1173,11 +1218,22 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         let halos = halos_layer.as_ref().filter(|_| with_halos);
         let guard_value = plans != [0, 0];
         if plain.is_some() {
-        } else if !mist_cut && !crystals && halos.is_none() {
+        } else if !mist_cut && !crystals && halos.is_none() && !aside {
             let all_value = |p: &mut wgpu::RenderPass| { background_3d(p); mist_in_pass(p, &mist_layer); spells_effects(p, &spells_layer); over(p); };
             commence(guard_value, &all_value);
         } else {
-            commence(true, &|p| { background_3d(p); mist_in_pass(p, &mist_layer); if !mist_cut && !crystals { spells_effects(p, &spells_layer); } });
+            let after = |p: &mut wgpu::RenderPass| { mist_in_pass(p, &mist_layer); if !mist_cut && !crystals { spells_effects(p, &spells_layer); } };
+            if aside {
+                commence(true, &background_3d);
+                let half = half_effects.get_or_insert_with(|| ffx_engine::half_effects::HalfEffects::new_item(&engine_value));
+                half.render(&engine_value, &scene, &effects_layer);
+                let last_value = !mist_cut && !crystals && halos.is_none();
+                engine_value.next_here(&scene.view_value, &scene.depth_value, guard_value || !last_value, |p| {
+                    half.draw_value(p);
+                    after(p);
+                    if last_value { over(p); }
+                });
+            } else { commence(true, &|p| { background_3d(p); after(p); }); }
             if mist_cut {
                 // The haze shows the scenery and the field effects already drawn.
                 mist_layer.copy_screen(&engine_value, &scene.texture);
@@ -1214,7 +1270,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         let final_value = if filter_value { &filtered } else { &scene };
         if filter_value {
             let parameters = ParametersPost { aspect: fill_value(&scene, &filtered), chain_on: if d.state_value.photo { None } else { d.state_value.post.chain_on }, ..std::mem::take(&mut d.state_value.post) };
-            let texts_over = |p: &mut wgpu::RenderPass| { texts.0.draw_between(p, under_filters..u32::MAX); };
+            let texts_over = |p: &mut wgpu::RenderPass| { texts.0.draw_between(p, under_filters..end_texts); };
             // Game order: screen filters, (photo), ripple, then message windows.
             let ripple = d.state_value.waves.as_ref().filter(|_| d.state_value.scene_3d);
             if let Some(color_value) = plain {
@@ -1225,7 +1281,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
                 filters.apply(&engine_value, &scene, &parameters, &filtered.view_value, [filtered.width_value, filtered.height_value]);
                 if d.state_value.photo { filters.capture(&engine_value, &filtered); }
                 if let Some(p) = ripple { waves.apply(&engine_value, &filtered, p); }
-                if !texts.0.empty_between(under_filters..u32::MAX) { engine_value.per_over(&filtered.view_value, &filtered.depth_value, texts_over); }
+                if !texts.0.empty_between(under_filters..end_texts) { engine_value.per_over(&filtered.view_value, &filtered.depth_value, texts_over); }
             } else {
                 filters.apply_then(&engine_value, &scene, &parameters, &filtered, texts_over);
             }
@@ -1234,7 +1290,8 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         if !d.between && (blur_spells || previous_mist) && filters.previous().is_none() { eprintln!("ENGINE effect using the previous picture (vbl {})", d.vbl); }
         // The blurs mix the previous picture: only kept while one of them is active.
         // Only the game's own pictures are kept: an in-between one mixes with the game picture before it.
-        if d.between {} else if blur || blur_spells || previous_mist { filters.remember(&engine_value, final_value); } else { filters.previous_forget(); }
+        if d.between {} else if read_again { filters.remember(&engine_value, final_value); } else { filters.previous_forget(); }
+        if end_texts != u32::MAX { engine_value.per_over(&final_value.view_value, &final_value.depth_value, |p| { texts.0.draw_between(p, end_texts..u32::MAX); }); }
         // 4:3 picture on a 16:9 screen, with something over it: the whole screen is made first, then the settings menu and
         // the texts of the corners take their places on it like anywhere else in the game.
         let final_value = if post.widen && (d.menu.is_some() || !corners.is_empty()) {
@@ -1272,9 +1329,8 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
             &*composed
         } else { menu_layer = None; final_value };
         if let Some(e) = &mut screen {
-            // 60 pictures per second: locked to the screen, otherwise a doubled or lost picture now and then would be visible.
-            // Beyond that the screen may be overrun: do not wait for it.
-            let mode = match trial_smooth().unwrap_or(d.choice.pace_smooth()) { 0 => ModePresentation::Mailbox, 1..=60 => ModePresentation::Fifo, _ => ModePresentation::WithoutWait };
+            // Not locked: the screen may be overrun, do not wait for it.
+            let mode = if d.choice.vsync { ModePresentation::Fifo } else if d.choice.pace_smooth() == 0 { ModePresentation::Mailbox } else { ModePresentation::WithoutWait };
             if mode != presentation {
                 e.change_mode(&engine_value.device, &engine_value.adapter, mode);
                 presentation = mode;
@@ -1302,11 +1358,18 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
             // Trials (log): real content of the window, beside the internal picture.
             if let Some(f) = d.ppm.as_ref().filter(|_| std::env::var_os("FFX_ENGINE_LOG").is_some()) { e.reading(d.window_size, &f.replace(".ppm", ".window")); }
             // SAFETY: current context on this thread, window valid.
-            unsafe { (e.exchange)(e.window) };
+            unsafe {
+                if e.locked.replace(d.choice.vsync) != d.choice.vsync { (e.interval)(d.choice.vsync as i32); }
+                (e.exchange)(e.window);
+            }
         }
         progress.shown_item.fetch_add(1, Ordering::Relaxed);
         engine_value.device.poll(wgpu::Maintain::Poll);
-        next_here.drawn();
+        // As many pictures as the card can draw, but never a pile of them: it would delay the game's own pictures.
+        if d.choice.pace_smooth() > 0 {
+            on_card.push_back(engine_value.file.submit([]));
+            if on_card.len() > ON_CARD { if let Some(oldest) = on_card.pop_front() { engine_value.device.poll(wgpu::Maintain::WaitForSubmissionIndex(oldest)); } }
+        } else { on_card.clear(); }
         cpu += t.elapsed();
         images += 1;
         // About every 20 s: enough to judge the speed of the engine in the user's log.
@@ -1369,23 +1432,19 @@ struct NextValue<'a> {
     depart: std::time::Instant,
     /// Display delay, in VBL.
     lag: f64,
-    /// Time of the next display (seconds since `depart`).
-    next_data: f64,
+    pacer: smooth_motion::Pacer,
     movement: smooth_motion::Movement,
     /// (start VBL, time) of the last composed picture.
     composed: (u64, f32),
-    level_step: smooth_motion::LevelStep,
-    map_value: u32,
     close_value: bool,
     /// Why in-between pictures are impossible: (reason written to the log, reason of the latest picture, pictures in a row).
     alone: (&'static str, &'static str, u32),
 }
 
 impl<'a> NextValue<'a> {
-    /// `ceiling`: pictures per second the screen can show.
-    fn new_data(progress: &'a Progress, ceiling: u32) -> NextValue<'a> {
+    fn new_data(progress: &'a Progress) -> NextValue<'a> {
         NextValue { progress, trial: trial_smooth(), pace: 0, ready: Default::default(), steps_value: Default::default(), clock: smooth_motion::Clock::new_data(ps2_rt::vbl_hz() as f64),
-            depart: std::time::Instant::now(), lag: 2.25, next_data: 0.0, movement: Default::default(), composed: (0, 0.0), level_step: smooth_motion::LevelStep::new_value(ceiling), map_value: u32::MAX, close_value: false, alone: ("", "", 0) }
+            depart: std::time::Instant::now(), lag: 2.25, pacer: Default::default(), movement: Default::default(), composed: (0, 0.0), close_value: false, alone: ("", "", 0) }
     }
 
     fn now_value(&self) -> f64 { self.depart.elapsed().as_secs_f64() }
@@ -1412,19 +1471,16 @@ impl<'a> NextValue<'a> {
             if self.close_value { self.empty_value(); self.steps_value.clear(); continue; }
             if self.steps_value.len() == 1 { return Some(self.compose(0.0)); }
             let now_value = self.now_value();
-            if now_value < self.next_data {
-                match received.recv_timeout(std::time::Duration::from_secs_f64(self.next_data - now_value)) {
+            let wait = self.pacer.wait(now_value);
+            if wait > 0.0 {
+                match received.recv_timeout(std::time::Duration::from_secs_f64(wait)) {
                     Ok(d) => self.receive(d),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => self.close_value = true,
                 }
                 continue;
             }
-            // Regular pace; the missed times are skipped, never caught up.
-            // Game pictures alone: 60 times per second are enough to show them on time.
-            let wanted_value = self.level_step.pace();
-            let step = 1.0 / if wanted_value == 0 { 60 } else { wanted_value } as f64;
-            self.next_data = if self.next_data + step < now_value { now_value + step } else { self.next_data + step };
+            self.pacer.start(now_value, self.pace);
             let time_value = self.clock.show_value(now_value, self.lag);
             while self.steps_value.len() >= 2 && (time_value >= self.steps_value[1].image.vbl as f64 || self.steps_value.len() > 3) { self.advance_value(); }
             if !self.ready.is_empty() || self.steps_value.len() < 2 { continue; }
@@ -1433,11 +1489,12 @@ impl<'a> NextValue<'a> {
             let shown_value = self.steps_value[0].shown_value;
             // Blurs and photos: each of the game's pictures must be drawn, in order.
             if !shown_value && feeds_next(&self.steps_value[0].image.state_value) { return Some(self.compose(0.0)); }
-            if self.steps_value[1].join_value.is_none() || wanted_value == 0 {
+            if self.steps_value[1].join_value.is_none() {
                 if !shown_value { return Some(self.compose(0.0)); }
+                self.pacer.nothing(now_value);
                 continue;
             }
-            if shown_value && self.composed == (va, t) { continue; }
+            if shown_value && self.composed == (va, t) { self.pacer.nothing(now_value); continue; }
             return Some(self.compose(t));
         }
     }
@@ -1451,17 +1508,17 @@ impl<'a> NextValue<'a> {
             }
             Request::Draw(image) => image,
         };
-        let pace = self.trial.unwrap_or(image.choice.pace_smooth());
-        // 0 while the game is sped up: pictures lost then say nothing about normal speed, and the level reached is kept.
+        // Minimised window: nobody sees the pictures, no need to ask everything of the card.
+        let seen = image.window_size.iter().all(|&t| t > 0);
+        // 0 while the game is sped up.
+        let pace = self.trial.unwrap_or(if seen { image.choice.pace_smooth() } else { image.choice.pace_smooth().min(60) });
         self.pace = pace;
         if pace == 0 {
-            self.level_step.interrupt();
             self.empty_value();
             self.steps_value.clear();
             self.ready.push_back(Work { request_value: Request::Draw(image), finished_value: 1 });
             return;
         }
-        self.level_step.request_value(pace, std::mem::replace(&mut self.map_value, image.state_value.id_map) != image.state_value.id_map);
         let suit = self.steps_value.back().is_some_and(|p| image.menu.is_none() && image.vbl > p.image.vbl && image.vbl - p.image.vbl <= 8
             && image.choice == p.image.choice && image.window_size == p.image.window_size);
         if !suit {
@@ -1564,16 +1621,6 @@ impl<'a> NextValue<'a> {
         self.composed = (a.image.vbl, t);
         let i = &mut a.image;
         Work { request_value: Request::Draw(Image { state_value, vbl: i.vbl, ppm: i.ppm.take(), window_size: i.window_size, choice: i.choice, menu: i.menu.take(), between: t > 0.0 }), finished_value }
-    }
-
-    /// A picture has just been shown: more or fewer in-between pictures depending on what the card manages to do.
-    fn drawn(&mut self) {
-        if self.pace == 0 || self.trial.is_some() { return; }
-        // Only the pictures taken during a continuous movement count.
-        if self.steps_value.get(1).is_some_and(|e| e.join_value.is_none()) { return self.level_step.interrupt(); }
-        if self.level_step.shown_value(self.now_value(), self.progress.skipped.load(Ordering::Relaxed)) {
-            eprintln!("ENGINE smoothness: {} requested, step {}", self.pace, self.level_step.pace());
-        }
     }
 }
 

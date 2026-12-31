@@ -172,28 +172,85 @@ pub fn choose(p: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// "Restart the game": the next program starts from the first logo.
+pub fn choose_start() { *RESUME.lock().unwrap() = Some(PathBuf::new()); }
+
+/// The program again, on the chosen state (an empty path: from the start).
+#[cfg(not(target_os = "android"))]
+fn command(p: &Path) -> Option<std::process::Command> {
+    eprintln!("STATES: resuming {}", p.display());
+    let mut c = std::process::Command::new(std::env::current_exe().ok()?);
+    c.args(std::env::args_os().skip(1).filter(|a| a != "--without-launcher")).arg("--without-launcher").env_remove(HANDOVER);
+    if p.as_os_str().is_empty() { c.env_remove("FFX_SNAPSHOT_LOAD"); } else { c.env("FFX_SNAPSHOT_LOAD", p); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console; the game has its own window.
+    }
+    // A PCSX2 state contains the normals computed by the game; ours do not.
+    if p.ends_with("pcsx2.tmp") { c.env("FFX_ENGINE_NORMALS_RAM", "1"); } else { c.env_remove("FFX_ENGINE_NORMALS_RAM"); }
+    Some(c)
+}
+
+/// Place and size of the window that the previous program still shows (see `Sdl::place`).
+const HANDOVER: &str = "FFX_HANDOVER";
+fn signal() -> PathBuf { folder_value().join("handover.tmp") }
+
+pub fn handed_place() -> Option<[i32; 5]> {
+    let v = std::env::var(HANDOVER).ok()?;
+    let mut n = v.split(' ').map(|t| t.parse().ok());
+    let p = [n.next()??, n.next()??, n.next()??, n.next()??, n.next()??];
+    (p[2] > 0 && p[3] > 0).then_some(p)
+}
+
+/// The first picture is on screen: the previous program may close its window.
+pub fn taken_over() {
+    let _ = std::fs::write(signal(), "");
+    eprintln!("STATES: first picture on screen, the previous window can close");
+}
+
+/// On a computer: starts the chosen game and keeps this window until the other one shows a picture. Does nothing if none is chosen;
+/// if the other program cannot start, `relaunch` tries in the simple way.
+#[allow(unused_variables)]
+pub fn hand_over(place: [i32; 5], pump: &dyn Fn()) {
+    #[cfg(not(target_os = "android"))]
+    {
+        let Some(p) = RESUME.lock().unwrap().clone() else { return };
+        let _ = std::fs::create_dir_all(folder_value());
+        let _ = std::fs::remove_file(signal());
+        let Some(mut c) = command(&p) else { return };
+        let mut child = match c.env(HANDOVER, place.map(|n| n.to_string()).join(" ")).spawn() {
+            Ok(child) => child,
+            Err(e) => { eprintln!("STATES: hand-over failed: {e}"); return }
+        };
+        *RESUME.lock().unwrap() = None;
+        for v in &ps2_rt::iop::native_sound::VOLUMES { v.store(0, std::sync::atomic::Ordering::Relaxed); }
+        let since = Instant::now();
+        while !signal().exists() && since.elapsed() < Duration::from_secs(20) && !matches!(child.try_wait(), Ok(Some(_))) {
+            pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        eprintln!("STATES: window handed over after {:.1} s", since.elapsed().as_secs_f64());
+        let _ = std::fs::remove_file(signal());
+    }
+}
+
 /// All at the end of the program: relaunches it on the chosen state. Only returns if there is none, or if the relaunch fails.
 pub fn relaunch() {
     let Some(p) = RESUME.lock().unwrap().take() else { return };
     #[cfg(target_os = "android")]
     {
-        // The launcher activity watches this file and restarts the game on the saved state.
+        // The launcher activity watches this file and restarts the game on the saved state; empty: from the start.
         let dir = std::env::var_os("FFX_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let request = dir.join("resume.txt");
         match std::fs::write(&request, p.to_string_lossy().as_bytes()) {
             Ok(()) => eprintln!("STATES: resume requested -> {}", p.display()),
             Err(e) => eprintln!("STATES: resume request failed: {e}"),
         }
-        return;
     }
     #[cfg(not(target_os = "android"))]
     {
-        let Ok(moi) = std::env::current_exe() else { return };
-        eprintln!("STATES: resuming {}", p.display());
-        let mut c = std::process::Command::new(moi);
-        c.args(std::env::args_os().skip(1).filter(|a| a != "--without-launcher")).arg("--without-launcher").env("FFX_SNAPSHOT_LOAD", &p);
-        // A PCSX2 state contains the normals computed by the game; ours do not.
-        if p.ends_with("pcsx2.tmp") { c.env("FFX_ENGINE_NORMALS_RAM", "1"); } else { c.env_remove("FFX_ENGINE_NORMALS_RAM"); }
+        let Some(mut c) = command(&p) else { return };
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

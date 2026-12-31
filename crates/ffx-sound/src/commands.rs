@@ -573,6 +573,7 @@ impl Driver {
 
     /// func_0112EC, 0113D0, 011494.
     fn request_music(&mut self, id: i32, jump_value: i32, exchange: bool) {
+        self.finish_jump();
         self.resume_bank_kept(id);
         if id == self.seq[0].ident || id == self.seq[1].ident || !self.available_music(id) {
             return;
@@ -585,6 +586,7 @@ impl Driver {
 
     /// func_011594.
     fn fade_chain_on(&mut self, id: i32, duration: i32) {
+        self.finish_jump();
         self.resume_bank_kept(id);
         if id == self.seq[1].ident {
             if self.cross.rest != 0 {

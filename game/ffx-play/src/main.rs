@@ -43,6 +43,8 @@ use ps2_rt::frontend::{self, Actions, Frame, Stats, BTN_BOTTOM, BTN_SQUARE, BTN_
 const SDL_INIT_VIDEO: u32 = 0x0000_0020;
 const SDL_INIT_GAMECONTROLLER: u32 = 0x0000_2000;
 const SDL_WINDOW_SHOWN: u32 = 0x0000_0004;
+const SDL_WINDOW_HIDDEN: u32 = 0x8;
+const SDL_WINDOW_MAXIMIZED: u32 = 0x80;
 /// Window with an OpenGL ES context (console).
 const SDL_WINDOW_OPENGL: u32 = 0x2;
 /// Without it, SDL gives every Android window to OpenGL and Vulkan cannot use it.
@@ -151,6 +153,7 @@ type FnIsGc = unsafe extern "C" fn(c_int) -> c_int;
 type FnGcOpen = unsafe extern "C" fn(c_int) -> *mut c_void;
 type FnGcButton = unsafe extern "C" fn(*mut c_void, c_int) -> u8;
 type FnGcAxis = unsafe extern "C" fn(*mut c_void, c_int) -> i16;
+type FnGcRumble = unsafe extern "C" fn(*mut c_void, u16, u16, u32) -> c_int;
 type FnGcName = unsafe extern "C" fn(*mut c_void) -> *const c_char;
 type FnGetDriver = unsafe extern "C" fn() -> *const c_char;
 type FnSize = unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int);
@@ -186,6 +189,10 @@ struct Sdl {
     f_gc_axis: FnGcAxis,
     f_gc_close: FnVoid1,
     f_gc_attached: FnRet1,
+    /// Missing before SDL 2.0.9.
+    f_gc_rumble: Option<FnGcRumble>,
+    /// Motors as last set, and when.
+    rumble: (u32, std::time::Instant),
     f_quit: unsafe extern "C" fn(),
     f_hide: FnVoid1,
     f_destroy_window: FnVoid1,
@@ -264,7 +271,12 @@ impl Sdl {
             let full_value = if std::env::var("FFX_PLAY_FULLSCREEN").map_or(settings::choice().full_screen, |v| v == "1") { SDL_WINDOW_FULLSCREEN_DESKTOP } else { 0 };
             let gl = if engine::gles() { SDL_WINDOW_OPENGL } else if cfg!(target_os = "android") { SDL_WINDOW_VULKAN } else if cfg!(target_os = "macos") { SDL_WINDOW_METAL | SDL_WINDOW_ALLOW_HIGHDPI } else { 0 };
             // The native engine draws in the window itself; SDL only keeps the events.
-            let win = create_window(title.as_ptr(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | full_value | gl);
+            // Another OpenFayth hands its window over: same place, hidden until there is a picture. Wayland draws nothing in a hidden window.
+            let place = save_states::handed_place();
+            let wayland = lib.get::<FnGetDriver>(b"SDL_GetCurrentVideoDriver\0").is_ok_and(|f| { let p = f(); !p.is_null() && CStr::from_ptr(p).to_bytes() == b"wayland" });
+            let visible = if place.is_some() && !wayland { SDL_WINDOW_HIDDEN } else { SDL_WINDOW_SHOWN };
+            let [x, y, ww, wh, _] = place.unwrap_or([SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh, 0]);
+            let win = create_window(title.as_ptr(), x, y, ww, wh, visible | SDL_WINDOW_RESIZABLE | full_value | gl);
             if win.is_null() {
                 return Err(format!("SDL_CreateWindow({ww}x{wh}): {}", sdlerr(f_err)));
             }
@@ -314,6 +326,8 @@ impl Sdl {
                 f_gc_axis: sym(&lib, b"SDL_GameControllerGetAxis\0")?,
                 f_gc_close: sym(&lib, b"SDL_GameControllerClose\0")?,
                 f_gc_attached: sym(&lib, b"SDL_GameControllerGetAttached\0")?,
+                f_gc_rumble: sym(&lib, b"SDL_GameControllerRumble\0").ok(),
+                rumble: (0, std::time::Instant::now()),
                 f_quit: sym(&lib, b"SDL_Quit\0")?,
                 f_hide: sym(&lib, b"SDL_HideWindow\0")?,
                 f_destroy_window: sym(&lib, b"SDL_DestroyWindow\0")?,
@@ -330,7 +344,7 @@ impl Sdl {
                 fitted: std::cell::Cell::new((false, 0)),
                 lib: ManuallyDrop::new(lib),
             };
-            if std::env::var_os("FFX_PLAY_SCALE").is_none() { sdl.fit(); }
+            if place.is_some() { let c = settings::choice(); sdl.fitted.set((c.wide_value, c.lines_value)); } else if std::env::var_os("FFX_PLAY_SCALE").is_none() { sdl.fit(); }
             Ok(sdl)
         }
     }
@@ -430,6 +444,19 @@ impl Sdl {
                 }
             }
         }
+    }
+
+    /// Vibration asked by the game. The motors are set for a short time and renewed, so they stop by themselves when the game does.
+    fn vibrate(&mut self) {
+        use ffx_rewritten::mods::{RUMBLE, RUMBLE_ASKED};
+        let asked = RUMBLE.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let motors = asked & 0x1ff;
+        if asked & RUMBLE_ASKED == 0 || (motors == self.rumble.0 && (motors == 0 || self.rumble.1.elapsed().as_millis() < 100)) { return; }
+        if (motors != 0) != (self.rumble.0 != 0) { eprintln!("PLAY vibration: large {} small {}", motors & 0xff, motors >> 8); }
+        self.rumble = (motors, std::time::Instant::now());
+        let Some(f) = self.f_gc_rumble.filter(|_| !self.gc.is_null()) else { return };
+        // SAFETY: `gc` is an open controller; without motors the call only returns an error.
+        unsafe { f(self.gc, (motors & 0xff) as u16 * 257, if motors >> 8 != 0 { u16::MAX } else { 0 }, if motors == 0 { 0 } else { 250 }) };
     }
 
     /// Analog sticks (right x, right y, left x, left y) in PS2 format
@@ -567,6 +594,32 @@ impl Sdl {
     }
 
     fn hide(&self) { unsafe { (self.f_hide)(self.win) } }
+
+    /// Place, size, and 1 if the window is maximized: for the program that takes over.
+    fn place(&self) -> Option<[c_int; 5]> {
+        type Pair = unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int);
+        let mut p = [0; 5];
+        // SAFETY: public SDL2 functions, window alive.
+        unsafe {
+            let [at, size]: [Pair; 2] = [sym(&self.lib, b"SDL_GetWindowPosition\0").ok()?, sym(&self.lib, b"SDL_GetWindowSize\0").ok()?];
+            let (a, b) = p.split_at_mut(2);
+            at(self.win, &mut a[0], &mut a[1]);
+            let (w, h) = b.split_at_mut(1);
+            size(self.win, &mut w[0], &mut h[0]);
+            p[4] = ((self.f_flags)(self.win) & SDL_WINDOW_MAXIMIZED != 0) as c_int;
+        }
+        Some(p)
+    }
+
+    /// The window created hidden by `load` now has a picture.
+    fn show(&self, maximized: bool) {
+        // SAFETY: public SDL2 functions, window alive.
+        unsafe {
+            for name in [Some(&b"SDL_ShowWindow\0"[..]), maximized.then_some(&b"SDL_MaximizeWindow\0"[..]), Some(&b"SDL_RaiseWindow\0"[..])].into_iter().flatten() {
+                if let Ok(f) = sym::<FnVoid1>(&self.lib, name) { f(self.win) }
+            }
+        }
+    }
 
     fn title(&self, text_value: &str) {
         if let Ok(t) = CString::new(text_value) { unsafe { (self.f_title)(self.win, t.as_ptr()) } }
@@ -799,6 +852,8 @@ struct App {
     select: settings::SelectKey,
     /// An update was installed from the menu: the game starts again once closed.
     restart: bool,
+    /// Start of the program, for the log.
+    created: std::time::Instant,
     /// The first picture has been reported to the updater.
     shown_once: bool,
 }
@@ -832,6 +887,7 @@ impl App {
             menu_request: false,
             select: Default::default(),
             restart: false,
+            created: std::time::Instant::now(),
             shown_once: false,
             trigger: Default::default(),
             passage: Default::default(),
@@ -850,12 +906,22 @@ impl App {
         // Whatever the driver does, the program hands the console back within three seconds.
         static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            // Closed in time, then waiting for the new version of an update: not to be cut.
-            if CLOSED.load(std::sync::atomic::Ordering::Relaxed) { return; }
+            // Waiting for another program (update, chosen save): not to be cut.
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                if !CLOSED.load(std::sync::atomic::Ordering::Relaxed) { break; }
+            }
             // SAFETY: immediate end of the process.
             unsafe { dry_output(0) }
         });
+        // Another game was chosen: this window stays, with its last picture, until the next one is ready at the same place.
+        if !engine::gles() && !self.restart {
+            if let Some((s, p)) = self.sdl.as_ref().and_then(|s| Some((s, s.place()?))) {
+                CLOSED.store(true, std::sync::atomic::Ordering::Relaxed);
+                save_states::hand_over(p, &|| unsafe { (s.f_pump)() });
+                CLOSED.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         // The engine thread finishes its picture, waits for the GPU and frees its objects.
         self.engine_value = None;
         // Console: give the screen, the sound and the gamepad back to the menu. Elsewhere, the system takes care of it at the end of the process.
@@ -918,10 +984,16 @@ impl App {
                         redraw = true;
                     }
                     menu::NextValue::QuitValue => quit_value = true,
+                    menu::NextValue::Restart => { save_states::choose_start(); quit_value = true; }
                     menu::NextValue::Install => if self_update::install() { (self.restart, quit_value) = (true, true); } else { redraw = true; },
                     menu::NextValue::Record(k) => { view_value = save_states::request_value(k); self.save_req = view_value.is_some(); open_value = false; redraw = true; }
                     menu::NextValue::Charge(p) => match save_states::choose(&p) {
-                        Ok(()) => quit_value = true,
+                        Ok(()) => {
+                            quit_value = true;
+                            // Stays on screen until the chosen game is ready.
+                            save_states::announce(ui_text::pick(["Chargement…", "Loading…", "Wird geladen…", "Caricamento…", "Cargando…"]));
+                            let _ = engine_value.redraw(vbl, None, size_value, speed, None, &|| unsafe { (sdl.f_pump)() });
+                        }
                         Err(e) => { eprintln!("STATES {}: {e}", p.display()); save_states::announce(ui_text::pick(["Chargement impossible", "Could not load", "Laden fehlgeschlagen", "Caricamento fallito", "No se pudo cargar"])); redraw = true; }
                     },
                 }
@@ -954,6 +1026,7 @@ impl App {
                 menu::NextValue::Record(k) => { view_value = save_states::request_value(k); self.save_req = view_value.is_some(); }
                 menu::NextValue::Measurement => menu.measurement = engine_value.measurement(vbl, &|| {}).unwrap_or_else(|e| e),
                 menu::NextValue::Charge(p) => match save_states::choose(&p) { Ok(()) => { self.sort(vbl); } Err(e) => eprintln!("STATES {}: {e}", p.display()) },
+                menu::NextValue::Restart => { save_states::choose_start(); self.sort(vbl) }
                 menu::NextValue::Install if self_update::install() => { self.restart = true; self.sort(vbl) }
                 _ => {}
             }
@@ -990,6 +1063,7 @@ impl App {
             }
             self.pad = sdl.read_pad(&keys);
             self.sticks = sdl.read_sticks();
+            sdl.vibrate();
         }
         if trial_select(f.stats.vbl) { self.pad |= BTN_SELECT; }
         let (pad, open) = self.select.turn(self.pad, std::time::Instant::now());
@@ -997,6 +1071,8 @@ impl App {
         self.menu_request |= open;
         // Cross skips the logos, like START.
         let front = if engine::active_value() { engine::front_screen() } else { None };
+        // The first logo is there (or something is wrong: ten seconds at most): normal speed from now on.
+        if (front.is_some() || f.stats.vbl >= 500) && ps2_rt::frame_pacing::OPENING.swap(false, std::sync::atomic::Ordering::Relaxed) { eprintln!("PLAY first screen at vbl {} after {:.1} s", f.stats.vbl, self.created.elapsed().as_secs_f64()); }
         // Phones and handhelds show or have the buttons themselves.
         engine::KEYBOARD_ONLY.store(!self.handheld && self.sdl.as_ref().is_some_and(|s| s.gc.is_null()), std::sync::atomic::Ordering::Relaxed);
         if front == Some(engine::Front::Logos) && self.pad & BTN_CROSS != 0 { self.pad = self.pad & !BTN_CROSS | BTN_START; }
@@ -1071,6 +1147,7 @@ impl App {
         if let Err(e) = sending { fatal(format!("the graphics engine stopped: {e}. Update your graphics driver. To report the problem, keep logs (keep_logs=1 in openfayth.ini) and attach the last one.")); }
         if !self.shown_once && self.engine_value.as_ref().is_some_and(|m| m.drawn() > 0) {
             self.shown_once = true;
+            if let (Some(p), Some(s)) = (save_states::handed_place(), &self.sdl) { s.show(p[4] != 0); save_states::taken_over(); }
             self_update::started();
         }
         if let Some(buttons_value) = trial_menu(vbl) { self.trial_menu(vbl, &buttons_value); }
@@ -1179,7 +1256,11 @@ fn main() {
     let args_game = launcher::arguments_game();
     let arg1 = args_game.first().cloned();
     let elf_from_file = arg1.as_deref().map(|p| std::path::Path::new(p).is_file()).unwrap_or(false);
-    if let Ok(iso) = std::env::var("FFX_ISO") { activate_language(&iso); }
+    if let Ok(iso) = std::env::var("FFX_ISO") {
+        // The game would freeze at the first video beyond the end.
+        if let Some([have, need]) = ffx_assets::language_pack::cut_short(iso.as_ref()) { fatal(ui_text::disc_cut_short(have, need)); }
+        activate_language(&iso);
+    }
     let bytes = if elf_from_file {
         std::fs::read(arg1.as_deref().unwrap()).expect("reading the ELF")
     } else {
@@ -1246,6 +1327,7 @@ fn main() {
                 c.maj_tick_fast();
             }
             live_language::boot(&mut c);
+            ps2_rt::frame_pacing::OPENING.store(true, std::sync::atomic::Ordering::Relaxed);
             elf.entry
         }
     };

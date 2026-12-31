@@ -119,6 +119,7 @@ impl Driver {
 
     /// func_008D48: plays a music already in memory; false if it or its bank is missing.
     pub(crate) fn music_play(&mut self, ident: i32, jump_value: i32) -> bool {
+        self.finish_jump();
         let Some(h) = self.musics.iter().find(|m| m.ident == ident && m.data_value != 0).map(|m| m.data_value) else {
             return false;
         };
@@ -139,6 +140,7 @@ impl Driver {
 
     /// func_008AC4 (-1 = all).
     pub(crate) fn music_stop(&mut self, ident: i32) {
+        self.finish_jump();
         for s in 0..2 {
             if ident != -1 && self.seq[s].ident != ident {
                 continue;

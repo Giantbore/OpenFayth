@@ -89,6 +89,20 @@ impl Disc {
         Ok(data)
     }
 
+    /// Bytes up to the end of the last file of the game's own table: an unfinished copy starts well, then freezes the game.
+    fn needed(&mut self) -> Result<u64, Error> {
+        let table = self.sectors(280, 64)?;
+        let mut last = 0;
+        for word in table.chunks_exact(4) {
+            let sector = u32::from_le_bytes(word.try_into().unwrap()) & 0x3F_FFFF;
+            if sector < last {
+                break;
+            }
+            last = sector;
+        }
+        Ok(last as u64 * SECTOR)
+    }
+
     fn read(&mut self, name: &str) -> Result<Vec<u8>, Error> {
         let &(lsn, size) =
             self.files.get(name).ok_or_else(|| Error::new(format!("{name} is missing from the disc")))?;
@@ -145,6 +159,12 @@ pub fn open(path: &Path) -> Result<Opened, Error> {
             )));
         }
     };
+    let (have, need) = (disc.file.metadata().map_or(u64::MAX, |m| m.len()), disc.needed()?);
+    if have < need {
+        return Err(Error::new(format!(
+            "this disc image is incomplete: {have} bytes instead of at least {need}. Copy the disc again."
+        )));
+    }
     let mut elf = disc.read(&serial)?;
     let mut table = None;
     if SHIFTED.contains(&serial.as_str()) {

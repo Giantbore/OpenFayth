@@ -181,7 +181,7 @@ impl Driver {
             again = self.jump_step();
         }
         if self.seq[0].ident < 0 {
-            return;
+            return self.release_jump();
         }
         for k in 0..48 {
             if self.file_temp[k].track.is_some() && self.file[k].track.is_none() {
@@ -204,8 +204,39 @@ impl Driver {
         }
         (self.seq[3].ident, self.seq[3].vol) = (self.seq[0].ident, self.seq[0].vol);
         self.seq[0] = self.seq[3].clone();
+        // Handed over: the temporary sequence no longer owns anything.
+        (self.seq[3].heap_value, self.seq[3].actives, self.seq[3].count_value) = (0, 0, 0);
         self.flags_value |= 7;
         self.activity += 1;
+    }
+
+    /// A jump asked for earlier in the same tick is done before the next music order (the original driver does it at once, in
+    /// its own thread). Otherwise a stop would leave the jumped music behind, holding its bank for ever.
+    pub(crate) fn finish_jump(&mut self) {
+        if std::mem::take(&mut self.jump_request) {
+            self.skip_measurements();
+        }
+    }
+
+    /// Gives back what the temporary sequence holds when no music took it over: tracks, heap and bank.
+    pub(crate) fn release_jump(&mut self) {
+        let old = self.seq[3].clone();
+        (self.seq[3].heap_value, self.seq[3].actives, self.seq[3].count_value) = (0, 0, 0);
+        if old.heap_value == 0 {
+            return;
+        }
+        if !self.seq[..2].iter().any(|q| q.heap_value != 0 && q.base == old.base) {
+            let base = usize::from(old.base);
+            self.tracks[base..base + usize::from(old.count_value)].iter_mut().for_each(|t| t.pos = 0);
+        }
+        // The address may have been given to something else since.
+        let owned = self.seq[..2].iter().any(|q| q.heap_value == old.heap_value) || self.banks.iter().any(|b| b.header == old.heap_value)
+            || self.packets.iter().any(|p| p.data_value == old.heap_value) || self.musics.iter().any(|m| m.data_value == old.heap_value);
+        if !owned {
+            self.free_heap(old.heap_value);
+        }
+        self.lru_bank(4, old.bank);
+        self.music_lru(1, old.ident);
     }
 
     /// func_006954: the 24 sound effect tracks.

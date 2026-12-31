@@ -71,14 +71,14 @@ impl Group {
 enum Line {
     /// Family of lines, open or closed.
     Family(Group),
-    Resume, FastSave, ChargeFast, Quit,
+    Resume, FastSave, ChargeFast, Restart, Quit,
     /// Download of a newer version, then its installation.
     Update,
     NewState,
     /// Number of a save present.
     State(usize),
     Pcsx2(PathBuf),
-    /** Where the font applies. */ FontScope(usize), Resolution, Fsr, Format, Outlines, Shadows, ShadowsOnCharacters, ShadowsCharacters, ShadowsScenery, ShadowsForce, Textures, Pack, Smooth, FullScreen, Measurement,
+    /** Where the font applies. */ FontScope(usize), Resolution, Fsr, Format, Outlines, Shadows, ShadowsOnCharacters, ShadowsCharacters, ShadowsScenery, ShadowsForce, Textures, Pack, Smooth, Vsync, FullScreen, Measurement,
     FontValue, Fps, MenuHint, Updates,
     /// General, music, sound effects, voices.
     Volume(usize),
@@ -244,7 +244,7 @@ fn icon(b: &mut [u8], tab: Tab, x: usize, y: usize, c: [u8; 4]) {
 
 /// What the caller must do after a key press.
 #[derive(Clone, PartialEq, Debug)]
-pub enum NextValue { NothingValue, Redraw, FullScreen, /** Measure the speed of the graphics card. */ Measurement, Close, QuitValue, /** Number of the state to write. */ Record(usize), /** State to resume: the game restarts from it. */ Charge(PathBuf), /** Install the downloaded update and leave. */ Install }
+pub enum NextValue { NothingValue, Redraw, FullScreen, /** Measure the speed of the graphics card. */ Measurement, Close, /** Back to the first logo. */ Restart, QuitValue, /** Number of the state to write. */ Record(usize), /** State to resume: the game restarts from it. */ Charge(PathBuf), /** Install the downloaded update and leave. */ Install }
 
 pub struct Menu {
     window: bool, tab_value: usize,
@@ -316,7 +316,7 @@ impl Menu {
         match self.tabs()[self.tab_value].0 {
             Tab::Part => {
                 let mut l = if self.title { vec![ChargeFast, Resume] } else { vec![Resume, FastSave, ChargeFast] };
-                l.extend([Shortcuts, Quit]);
+                l.extend([Shortcuts, Restart, Quit]);
                 l
             }
             Tab::States if self.title && self.states.len() + self.pcsx2.len() > 0 => self.states.iter().map(|e| State(e.k)).chain(self.pcsx2.iter().cloned().map(Pcsx2)).collect(),
@@ -324,7 +324,7 @@ impl Menu {
             Tab::Graphics => {
                 let mut l = vec![Resolution];
                 if self.window { l.push(FullScreen); }
-                l.extend([Format, Smooth, Family(Group::Quality), Family(Group::Shadows), Measurement]);
+                l.extend([Format, Smooth, Vsync, Family(Group::Quality), Family(Group::Shadows), Measurement]);
                 l
             }
             Tab::Interface => {
@@ -470,6 +470,7 @@ impl Menu {
             Line::Buttons => { (self.entry_for, self.entry_value) = (None, Some((false, 0))); return NextValue::Redraw; }
             Line::Measurement => return NextValue::Measurement,
             Line::Resume => return NextValue::Close,
+            Line::Restart => return self.confirmed(NextValue::Restart),
             Line::Quit => return self.confirmed(NextValue::QuitValue),
             Line::Update => match self_update::state() {
                 self_update::State::Downloading(_) => return NextValue::NothingValue,
@@ -509,6 +510,7 @@ impl Menu {
             Line::ShadowsScenery => c.shadow.of_scenery ^= true,
             Line::ShadowsForce => c.shadow.force = notch(c.shadow.force as usize, 3) as u8,
             Line::Fsr => c.fsr ^= true,
+            Line::Vsync => c.vsync ^= true,
             Line::Smooth => c.smooth_value = FRAME_RATES[notch(FRAME_RATES.iter().position(|&n| n == c.smooth_value).unwrap_or(0), FRAME_RATES.len())],
             Line::FontValue => c.font_value = notch(c.font_value as usize, NAMES.len()) as u8,
             Line::FontScope(i) => c.font_scope[*i] ^= true,
@@ -703,6 +705,9 @@ impl Menu {
                 };
                 return (name, value, help, false);
             }
+            Line::Restart => (pick(["Redémarrer le jeu", "Restart the game", "Spiel neu starten", "Riavvia il gioco", "Reiniciar el juego"]), String::new(),
+                pick(["Retour au premier logo. Ce qui n'est pas sauvegardé sera perdu.", "Back to the first logo. Anything not saved will be lost.", "Zurück zum ersten Logo. Nicht Gespeichertes geht verloren.",
+                    "Torna al primo logo. Ciò che non è salvato andrà perso.", "Vuelve al primer logo. Se perderá lo que no esté guardado."]), false),
             Line::Quit => (pick(["Quitter le jeu", "Quit the game", "Spiel beenden", "Esci dal gioco", "Salir del juego"]), String::new(),
                 pick(["Ce qui n'est pas sauvegardé sera perdu.", "Anything not saved will be lost.", "Nicht Gespeichertes geht verloren.", "Ciò che non è salvato andrà perso.", "Se perderá lo que no esté guardado."]), false),
             Line::State(k) => return (format!("{} : {}", if *k == 0 { pick(["Rapide", "Quick", "Schnell", "Rapido", "Rápida"]).into() } else { k.to_string() }, self.states.iter().find(|e| e.k == *k).map_or_else(String::new, |e| save_states::age(e.seconds))),
@@ -741,12 +746,14 @@ impl Menu {
                     0 => pick(["Origine", "Original", "Original", "Originale", "Original"]).into(),
                     n if n == FRAME_RATES[7] => pick(["Illimitée", "Unlimited", "Unbegrenzt", "Illimitata", "Ilimitada"]).into(),
                     n => format!("{n} {}", pick(["images/s", "fps", "Bilder/s", "fps", "fps"])) },
-                pick(["Maximum visé : si la puce graphique ne suit pas, le jeu passe d'abord.", "Target maximum: if the GPU cannot keep up, the game comes first.", "Zielwert: kommt die GPU nicht mit, hat das Spiel Vorrang.", "Massimo mirato: se la GPU non regge, prima viene il gioco.", "Máximo buscado: si la GPU no llega, el juego va primero."]), true),
+                pick(["Maximum d'images. Illimitée : tout ce que la puce peut faire.", "Maximum rate. Unlimited: everything the GPU can do.", "Höchstwert. Unbegrenzt: alles, was die GPU schafft.", "Valore massimo. Illimitata: tutto ciò che la GPU può fare.", "Máximo. Ilimitada: todo lo que la GPU pueda dar."]), true),
+            Line::Vsync => ("VSync", yes(c.vsync),
+                pick(["Cale les images sur l'écran : pas de coupure, jamais plus que sa fréquence.", "Locks pictures to the screen: no tearing, never above its rate.", "Bilder im Takt des Bildschirms: kein Tearing, nie mehr als seine Rate.", "Immagini a tempo con lo schermo: niente tearing, mai oltre la sua frequenza.", "Imágenes al ritmo de la pantalla: sin cortes, nunca más que su frecuencia."]), true),
             Line::FullScreen => (pick(["Plein écran", "Full screen", "Vollbild", "Schermo intero", "Pantalla completa"]), yes(full_screen),
                 pick(["Raccourci : F11.", "Shortcut: F11.", "Kurztaste: F11.", "Scorciatoia: F11.", "Atajo: F11."]), true),
             Line::Measurement => (pick(["Mesurer la vitesse", "Measure speed", "Leistung messen", "Misura velocità", "Medir velocidad"]),
                 if self.measurement.is_empty() { pick(["Lancer", "Start", "Starten", "Avvia", "Iniciar"]).into() } else { self.measurement.clone() },
-                pick(["Moins d'une minute. Détail dans le journal, si vous en gardez un.", "Under a minute. Details go to the log, if you keep one.", "Unter einer Minute. Details im Protokoll, falls Sie eines behalten.", "Meno di un minuto. Dettagli nel registro, se lo conservi.", "Menos de un minuto. Detalles en el registro, si lo guardas."]), false),
+                pick(["Moins d'une minute. Détail dans speed_test.txt.", "Under a minute. Details go to speed_test.txt.", "Unter einer Minute. Details in speed_test.txt.", "Meno di un minuto. Dettagli in speed_test.txt.", "Menos de un minuto. Detalles en speed_test.txt."]), false),
             Line::FontValue => (pick(["Police du texte", "Text font", "Schriftart", "Carattere del testo", "Fuente del texto"]),
                 if c.font_value == 0 { pick(["Origine", "Original", "Original", "Originale", "Original"]) } else { NAMES[c.font_value as usize] }.into(),
                 pick(["Remplace les lettres d'origine par une police nette.", "Replaces the original letters with a sharp font.", "Ersetzt die Originalschrift durch eine scharfe.", "Sostituisce le lettere originali con caratteri nitidi.", "Cambia las letras originales por una fuente nítida."]), true),
@@ -890,7 +897,7 @@ impl Menu {
     fn switch(&self, line_value: &Line, full_screen: bool) -> Option<bool> {
         let c = choice();
         Some(match line_value {
-            Line::Outlines => c.smooth, Line::Pack => c.hd, Line::Shadows => c.shadows_value, Line::FullScreen => full_screen,
+            Line::Outlines => c.smooth, Line::Pack => c.hd, Line::Shadows => c.shadows_value, Line::FullScreen => full_screen, Line::Vsync => c.vsync,
             Line::ShadowsOnCharacters => c.shadow.on_characters, Line::ShadowsCharacters => c.shadow.of_characters, Line::ShadowsScenery => c.shadow.of_scenery,
             Line::FontScope(i) => c.font_scope[*i], Line::Sensor => c.mods.sensor, Line::DetailedModels => c.mods.detailed, Line::ApAll => c.mods.ap_all, Line::Cheat(k) => c.mods.cheats[*k], Line::Updates => c.updates, Line::MenuHint => c.menu_hint, Line::Skip => c.mods.skip_value,
             _ => return None,
@@ -1209,7 +1216,7 @@ mod tests {
                             let line_value = m.lines_value()[i].clone();
                             let mut change = false;
                             for (entry_value, confirm, action) in [(false, false, 0), (false, false, 1), (false, false, 2), (false, true, 0), (false, true, 1), (false, true, 2), (true, false, 0)] {
-                                let asks = matches!(line_value, Line::Quit | Line::ChargeFast | Line::State(_) | Line::Pcsx2(_));
+                                let asks = matches!(line_value, Line::Quit | Line::Restart | Line::ChargeFast | Line::State(_) | Line::Pcsx2(_));
                                 if confirm && !asks || action > 0 && !matches!(line_value, Line::State(_)) || entry_value && line_value != Line::Buttons { continue; }
                                 (m.confirm, m.action, m.entry_value) = (confirm, action, entry_value.then_some((false, 0)));
                                 let (name_value, value, help, arrows) = m.texts(&line_value, false);

@@ -2,7 +2,8 @@
 //! otherwise from the ISO and save files. No GS geometry: shapes and models are read from the executable's
 //! resident data, textures from the sphere grid's OEF2.
 //! Origin: ref/ffxdecomp/src/game/abm (abm_25AEB0.c: drawing; ei_258140.c: loading, lines; ei_260A70.c: camera).
-//! Not drawn here: names, windows and faces (2D of the menus), particle effects, animated transitions.
+//! The particle effects (activation, warp, change of node) are drawn by the caller, from `State::effects`.
+//! Not drawn here: names, windows and faces (2D of the menus).
 use crate::map::Image;
 use crate::effects::{packet_sprites, Ram, Sprite, M4};
 use crate::{clip_matrix, bytes_value, Engine, FORMAT, DEPTH};
@@ -28,12 +29,20 @@ const T_PULSATION: u32 = 0x11575;
 const T_PRESENTS: u32 = 0x11579;
 const T_FADE: u32 = 0x11598;
 const T_IMAGE: u32 = 0x1164c;
+/// Nodes within reach shown (1), counters of their glow, link being travelled and how far.
+const T_REACH: u32 = 0x11573;
+const T_GLOW: u32 = 0x11650;
+const T_GLOW_START: u32 = 0x11654;
+const T_LINK_MOVING: u32 = 0x115a8;
+const T_MOVE: u32 = 0x115d0;
 /// Resident tables of the executable (config/symbol_addrs.txt).
 const SHAPES_MARKERS: u32 = 0x0032_76c0;
 const SHAPES_ACTIVES: u32 = 0x0032_76e0;
 const INACTIVE_SHAPES: u32 = 0x0032_7730;
 const SHAPES_BACKGROUND: u32 = 0x0032_7780;
 const SHAPE_GRID: u32 = 0x0033_a8a0;
+/// Outline of the nodes within reach: icon narrower than 24 pixels, than 32, or larger.
+const SHAPES_REACH: [u32; 3] = [0x0033_b910, 0x0033_b8a0, 0x0033_b830];
 const RANKS_SIZES: u32 = 0x0032_7920;
 const COLORS_CURSOR: u32 = 0x0032_7800;
 const PALETTES_LINKS: u32 = 0x0032_7820;
@@ -69,7 +78,7 @@ const BACKGROUND_ORIGIN: [f32; 2] = [-2560.0, -2336.0];
 const NONE: u16 = 0xffff;
 
 #[derive(Clone, Copy)]
-pub struct Node { pub x: f32, pub y: f32, pub parameter: u16, pub active_value: u8 }
+pub struct Node { pub x: f32, pub y: f32, pub parameter: u16, pub active_value: u8, /** Within reach of the move or of the sphere being used. */ pub in_reach: bool }
 #[derive(Clone, Copy)]
 pub struct Link { pub a: u16, pub b: u16, pub center: u16, pub traversed: u8 }
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -97,6 +106,12 @@ pub struct State {
     pub part: f32,
     pub fade: f32,
     pub type_sphere_grid: u8,
+    /// Glow of the nodes within reach: angle (65536 per turn) and strength (0..1).
+    pub glow: [f32; 2],
+    /// Link being travelled for the first time and the part already covered: its colour comes little by little.
+    pub moving: Option<(u32, f32)>,
+    /// Particle effects of the game's picture (activation of a node...).
+    pub effects: Vec<Sprite>,
 }
 
 pub fn open_value(ram: &[u8]) -> bool {
@@ -113,11 +128,12 @@ impl State {
         if !open_value(ram) { return None; }
         let r = Ram(ram);
         let t = WORK;
+        let reach = r.u8(t + T_REACH) == 1;
         let count_data = |o: u32, max: i32| r.s16(t + o).clamp(0, max) as u32;
         Some(State {
             markers: (0..count_data(0, 128)).map(|i| { let a = t + T_MARKERS + 16 * i; (r.s16(a) as f32, r.s16(a + 2) as f32, r.u16(a + 6)) }).collect(),
             nodes: (0..count_data(2, 1024)).map(|i| { let a = t + T_NODES + 40 * i;
-                Node { x: r.s16(a) as f32, y: r.s16(a + 2) as f32, parameter: r.u16(a + 6), active_value: r.u8(a + 33) } }).collect(),
+                Node { x: r.s16(a) as f32, y: r.s16(a + 2) as f32, parameter: r.u16(a + 6), active_value: r.u8(a + 33), in_reach: reach && r.u8(a + 34) & 2 != 0 } }).collect(),
             links: (0..count_data(4, 1024)).map(|i| { let a = t + T_LINKS + 20 * i;
                 Link { a: r.u16(a), b: r.u16(a + 2), center: r.u16(a + 4), traversed: r.u8(a + 12) } }).collect(),
             tokens: std::array::from_fn(|i| { let a = t + T_TOKENS + TOKEN_STEP * i as u32;
@@ -133,6 +149,9 @@ impl State {
             part: 0.0,
             fade: r.f32(t + T_FADE),
             type_sphere_grid: type_sphere_grid(ram),
+            glow: [(r.u32(t + T_GLOW) & 31) as f32 * 2048.0, r.u32(t + T_GLOW_START).min(16) as f32 / 16.0],
+            moving: r.u32(t + T_LINK_MOVING).checked_sub(t + T_LINKS).map(|o| (o / 20, r.f32(t + T_MOVE).clamp(0.0, 1.0))).filter(|l| l.0 < 1024),
+            effects: Vec::new(),
         })
     }
 
@@ -151,7 +170,7 @@ impl State {
             let a = base_nodes + 12 * i;
             let content_value = r.u8(SAVE + 2 * i);
             let parameter = if p.u16(a + 6) == NONE || content_value == 0xff { NONE } else { content_value as u16 };
-            Node { x: p.s16(a) as f32, y: p.s16(a + 2) as f32, parameter, active_value: r.u8(SAVE + 2 * i + 1) }
+            Node { x: p.s16(a) as f32, y: p.s16(a + 2) as f32, parameter, active_value: r.u8(SAVE + 2 * i + 1), in_reach: false }
         }).collect();
         // Valid links only (the rank serves as index in `linkTraversed`).
         let links: Vec<Link> = (0..nl).filter_map(|i| {
@@ -188,6 +207,7 @@ impl State {
         Ok(State {
             matrix: camera(target_value, scale_value, toggle), markers, nodes, links, tokens, player, presents, scale_value,
             light: cursor, pulsation: 0x78, sinus: 0.0, image, part: 0.0, fade: 1.0, type_sphere_grid: type_sphere_grid(ram),
+            glow: [0.0; 2], moving: None, effects: Vec::new(),
         })
     }
 }
@@ -215,6 +235,8 @@ pub fn blend(a: &State, b: &State, t: f32) -> State {
     e.pulsation = mix(a.pulsation as f32, b.pulsation as f32).round() as u8;
     e.sinus = mix(a.sinus, b.sinus);
     e.fade = mix(a.fade, b.fade);
+    e.glow = [a.glow[0] + (b.glow[0] - a.glow[0]).rem_euclid(65536.0) * t, mix(a.glow[1], b.glow[1])];
+    if let (Some((i, x)), Some((j, y))) = (a.moving, b.moving) { if i == j { e.moving = Some((i, mix(x, y))); } }
     // Counter of the slow glows and of the moving background; a new count does not run backwards.
     e.part = match b.image.wrapping_sub(a.image) { n @ 0..=16 => n as f32 * t, _ => 0.0 };
     e
@@ -309,7 +331,7 @@ struct View { clip: M4, screen: [f32; 4], palette: [[f32; 4]; 5], traversed_valu
 #[derive(Clone, Default)]
 struct Piece { vertices: std::ops::Range<u32>, image: Option<usize> }
 #[derive(Clone, Copy, PartialEq)]
-enum Tube { Image, Grid, FlatArea, FlatAreaAdd }
+enum Tube { Image, Grid, FlatArea, FlatAreaAdd, ImageAdd }
 struct Drawing { tube: Tube, piece: Piece, instances: std::ops::Range<u32> }
 
 /// Static data sent once per opening of the screen (or change of plane) and small buffers per image.
@@ -322,13 +344,14 @@ pub struct SphereGrid {
     view_value: wgpu::Buffer,
     link_view: wgpu::BindGroup,
     images: Vec<[wgpu::BindGroup; 4]>,
-    tubes: [wgpu::RenderPipeline; 4],
+    tubes: [wgpu::RenderPipeline; 5],
     tube_links: wgpu::RenderPipeline,
     background: Piece,
     grid: Piece,
     markers: [Piece; 8],
     actives: Vec<Piece>,
     inactive: Vec<Piece>,
+    reach: [Piece; 3],
     cursor: Piece,
     ring_value: Piece,
     halo: Piece,
@@ -390,6 +413,7 @@ impl SphereGrid {
         let markers = std::array::from_fn(|i| shape(&mut vertices, first_image(&r, r.u32(SHAPES_MARKERS + 4 * i as u32))));
         let actives = (0..19).map(|i| shape(&mut vertices, first_image(&r, r.u32(SHAPES_ACTIVES + 4 * i)))).collect();
         let inactive = (0..19).map(|i| shape(&mut vertices, first_image(&r, r.u32(INACTIVE_SHAPES + 4 * i)))).collect();
+        let reach = SHAPES_REACH.map(|a| shape(&mut vertices, first_image(&r, a)));
         // Background and grid lines: only the shape's texture is used, on a one-square quad.
         let mut square = |vertices: &mut Vec<VertexValue>, animation: u32| -> Piece {
             let piece = shape(vertices, first_image(&r, animation));
@@ -453,6 +477,7 @@ impl SphereGrid {
             tube(&with_image, "vertex_glow_link", "fragment_grid", true, &[per_trait.clone()]),
             tube(&without_image, "vertex_v", "fragment_flat_area", false, &shapes),
             tube(&without_image, "vertex_v", "fragment_flat_area", true, &shapes),
+            tube(&with_image, "vertex_v", "fragment_image", true, &shapes),
         ];
         let tube_links = tube(&without_image, "link_vertex", "fragment_flat_area", false, &[per_trait.clone()]);
         let view_value = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<View>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -461,7 +486,7 @@ impl SphereGrid {
         let instances = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: capacity * std::mem::size_of::<Instance>() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         SphereGrid {
             vertices: m.buffer_value(&vertices, wgpu::BufferUsages::VERTEX), links: m.buffer_value(&traits, wgpu::BufferUsages::VERTEX), vertices_links: traits.len() as u32,
-            instances, capacity, view_value, link_view, images: sent, tubes, tube_links, background, grid, markers, actives, inactive,
+            instances, capacity, view_value, link_view, images: sent, tubes, tube_links, background, grid, markers, actives, inactive, reach,
             cursor, ring_value, halo, dot, plateau, drawings: Vec::new(),
             cases: (0..0x82).map(|i| (icon(&r, i), case_flags(&r, i))).collect(),
             colors, widths: images.widths.clone(), fingerprint: fingerprint(e),
@@ -481,7 +506,7 @@ impl SphereGrid {
         let view_value = View {
             clip: clip_matrix(&e.matrix, SCREEN),
             screen: [SCREEN[0] / crate::tighten(), SCREEN[1], ((e.image & 0x1ff) as f32 + e.part) / 256.0 - 1.0, 0.0],
-            palette: [plain(p[0]), plain(p[1]), plain(p[2]), plain(p[3]), [0.0; 4]],
+            palette: [plain(p[0]), plain(p[1]), plain(p[2]), plain(p[3]), e.moving.map_or([-1.0, 0.0, 0.0, 0.0], |(i, part)| [i as f32, part, 0.0, 0.0])],
             traversed_value,
         };
         m.file.write_buffer(&self.view_value, 0, bytes_value(&[view_value]));
@@ -517,6 +542,13 @@ impl SphereGrid {
                 add_value(Tube::Image, piece, &mut e.nodes.iter().filter(|n| self.cases.get(n.parameter as usize).is_some_and(|c| c.0 as usize == i) && (n.active_value & 1 << player != 0) == read_value)
                     .map(|n| en(n.x, n.y, 1.0, [v, if read_value { v } else { 0x24 }, if read_value { v } else { 0x24 }, 128])));
             }
+        }
+        // Outline of the nodes within reach, in the character's colour, slowly glowing (AbmapDrawNodesEamap).
+        let force = ((((e.glow[0] - 16384.0) * std::f32::consts::TAU / 65536.0).sin() + 1.0) * 24.0 + 128.0) * e.glow[1] / 128.0;
+        let tint = p[1].map(|v| (v as f32 * force).min(255.0) as u8);
+        for (i, piece) in self.reach.iter().enumerate() {
+            add_value(Tube::ImageAdd, piece, &mut e.nodes.iter().filter(|n| n.in_reach && n.parameter != NONE && i == match self.case_width(n.parameter) { ..24 => 0, 24..32 => 1, _ => 2 })
+                .map(|n| en(n.x, n.y, 1.0, tint)));
         }
         // Seven dots around the abilities: one character per dot, lit if they have activated the square.
         let fade_zoom = ((e.scale_value - 0.375) * 8.0).clamp(0.0, 1.0);
@@ -589,7 +621,7 @@ impl SphereGrid {
             }
             let tube = &self.tubes[d.tube as usize];
             match (d.tube, d.piece.image) {
-                (Tube::Image, Some(i)) => {
+                (Tube::Image | Tube::ImageAdd, Some(i)) => {
                     p.set_pipeline(tube);
                     p.set_bind_group(1, &self.images[i][3], &[]);
                 }

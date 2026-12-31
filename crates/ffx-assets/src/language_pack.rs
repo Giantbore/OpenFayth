@@ -138,6 +138,15 @@ fn read_table(disc: &mut DiscValue) -> Result<(Vec<u32>, usize)> {
     Ok((words, n))
 }
 
+/// Bytes of an unfinished copy of the disc and bytes its own file table calls for; None for a complete one.
+pub fn cut_short(path: &Path) -> Option<[u64; 2]> {
+    let mut disc = DiscValue::open_raw(path).ok()?;
+    let length = disc.seek(SeekFrom::End(0)).ok()?;
+    let (words, n) = read_table(&mut disc).ok()?;
+    let needed = (words[n - 1] & SECTOR_MASK) as u64 * SECTOR;
+    (length < needed).then_some([length, needed])
+}
+
 /// One file of a pack.
 #[derive(Clone, Copy, Debug)]
 struct PackFile {
@@ -505,6 +514,18 @@ mod tests {
     use super::*;
 
     const ENTRIES: usize = 500;
+
+    #[test]
+    fn unfinished_copy() {
+        let folder = std::env::temp_dir().join(format!("ffx_cut_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let iso = folder.join("X.iso");
+        disc(&iso, 1);
+        assert_eq!(cut_short(&iso), None);
+        std::fs::File::options().write(true).open(&iso).unwrap().set_len(500 * SECTOR).unwrap();
+        assert_eq!(cut_short(&iso), Some([500 * SECTOR, (400 + ENTRIES as u64 - 1) * SECTOR]));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     /// A tiny disc: file `i` starts at sector 400 + i, one sector filled with `fill`.
     fn disc(path: &Path, fill: u8) {

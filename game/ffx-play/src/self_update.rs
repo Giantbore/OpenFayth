@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 mod sha256;
 
 const RELEASES: &str = "https://github.com/mugigi/OpenFayth/releases/download/setup-v";
-/// Name of the program in the archive of a release.
-const MEMBER: &str = if cfg!(windows) { "ffx-play.exe" } else { "ffx-play" };
+/// Names the program may have in the archive of a release. The archives keep the first one, the only one known before 1.3.7,
+/// until few players are left on those versions.
+const MEMBERS: [&str; 2] = if cfg!(windows) { ["ffx-play.exe", "OpenFayth.exe"] } else { ["ffx-play", "OpenFayth"] };
 const INFO: &str = "engine.txt";
 const LARGEST: u64 = 256 << 20;
 /// How long the previous version waits for the new one.
@@ -181,7 +182,7 @@ fn unpack(archive: &[u8], entry: &Entry, version: &str, interface: u32) -> Optio
     let mut tar = Vec::new();
     flate2::read::GzDecoder::new(archive).take(LARGEST + 1).read_to_end(&mut tar).ok()?;
     if tar.len() as u64 > LARGEST { return None; }
-    let [program, info] = untar(&tar, [MEMBER, INFO])?;
+    let [program, info] = MEMBERS.iter().find_map(|m| untar(&tar, [m, INFO]))?;
     let info = std::str::from_utf8(&info).ok()?;
     let value = |name: &str| info.lines().find_map(|l| l.split_once('=').filter(|p| p.0 == name).map(|p| p.1.trim()));
     let right = value("version") == Some(version) && value("interface") == Some(&interface.to_string()) && value("sha256") == Some(&hex(&program));
@@ -379,13 +380,16 @@ mod tests {
     #[test]
     fn a_wrong_archive_is_refused() {
         let info = format!("version=9.0.0\ninterface=7\nsha256={}\n", hex(b"program"));
-        let (a, e) = archive(&[(MEMBER, b"program", b'0'), (INFO, info.as_bytes(), b'0')]);
-        assert_eq!(unpack(&a, &e, "9.0.0", 7).as_deref(), Some(&b"program"[..]));
+        // Either name is accepted, not both at once.
+        let [(a, e), new] = MEMBERS.map(|m| archive(&[(m, b"program", b'0'), (INFO, info.as_bytes(), b'0')]));
+        for (a, e) in [(&a, &e), (&new.0, &new.1)] { assert_eq!(unpack(a, e, "9.0.0", 7).as_deref(), Some(&b"program"[..])); }
+        let (both, b) = archive(&[(MEMBERS[0], b"program", b'0'), (MEMBERS[1], b"program", b'0'), (INFO, info.as_bytes(), b'0')]);
+        assert_eq!(unpack(&both, &b, "9.0.0", 7), None);
         assert_eq!(unpack(&a, &e, "9.0.1", 7), None);
         assert_eq!(unpack(&a, &e, "9.0.0", 8), None);
         assert_eq!(unpack(&a, &Entry { hash: "0".repeat(64), ..e.clone() }, "9.0.0", 7), None);
         assert_eq!(unpack(&a, &Entry { size: e.size + 1, ..e }, "9.0.0", 7), None);
-        let (a, e) = archive(&[(MEMBER, b"changed", b'0'), (INFO, info.as_bytes(), b'0')]);
+        let (a, e) = archive(&[(MEMBERS[0], b"changed", b'0'), (INFO, info.as_bytes(), b'0')]);
         assert_eq!(unpack(&a, &e, "9.0.0", 7), None);
         assert_eq!(read_within(&b"12345"[..], 4, &|_| {}), None);
     }

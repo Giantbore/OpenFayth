@@ -103,7 +103,7 @@ public class SetupActivity extends Activity {
         return new File(folder(), "FFX.iso").length() > ImportJob.MIN_DISC_SIZE;
     }
 
-    /** The game asks to be restarted on a saved state by writing its path into resume.txt. */
+    /** The game asks to be restarted on a saved state by writing its path into resume.txt (empty: from the start). */
     private void restartOnSavedState() {
         File request = new File(folder(), "resume.txt");
         if (!request.isFile()) return;
@@ -112,20 +112,20 @@ public class SetupActivity extends Activity {
         try (FileInputStream in = new FileInputStream(request)) {
             byte[] data = new byte[4096];
             int n = in.read(data);
-            if (n > 0) path = new String(data, 0, n, StandardCharsets.UTF_8).trim();
+            path = n > 0 ? new String(data, 0, n, StandardCharsets.UTF_8).trim() : "";
         } catch (IOException e) {
             toast("Cannot read the restart request.");
         }
         // Deleted before launching, so one request starts the game at most once.
-        if (!request.delete() || age > RESUME_MAX_AGE_MS || path == null || !new File(path).isAbsolute()
-                || !new File(path).exists() || !hasDisc()) {
+        if (!request.delete() || age > RESUME_MAX_AGE_MS || path == null || !hasDisc()
+                || !path.isEmpty() && (!new File(path).isAbsolute() || !new File(path).exists())) {
             return;
         }
         long now = SystemClock.elapsedRealtime();
         long last = settings.getLong("lastRestart", -RESUME_MIN_INTERVAL_MS);
         if (now >= last && now - last < RESUME_MIN_INTERVAL_MS) return;
         settings.edit().putLong("lastRestart", now).apply();
-        play(path);
+        play(path.isEmpty() ? null : path);
     }
 
     /** Starts the game once the previous ":game" process is gone. */

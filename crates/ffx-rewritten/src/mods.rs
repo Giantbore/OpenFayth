@@ -147,10 +147,25 @@ const PATCHES: [Patch; 13] = [clock(0x7983), clock(0x79f9), balloons(134_258), b
     // "more than 249 battles fought by Wakka", "more than 449": more than 0. Then "one chance in two": always.
     prizes(52_350, &[0xb5, 0xab, 0x01, 0xae, 0xf9, 0, 0x0a], 0), prizes(58_809, &[0xb5, 0xab, 0x01, 0xae, 0xc1, 0x01, 0x0a], 0), prizes(52_375, &[0xb0, 0x70, 0x01, 0xae, 2, 0, 0xb5, 0xa6, 0, 0xae, 0, 0], 1)];
 
+/// What the game asks of the two motors of the controller for the picture just made: `RUMBLE_ASKED`, strength of the large
+/// one (0-255) in the low byte, small one on or off in bit 8. Taken by the program, so that a stopped game stops asking.
+pub static RUMBLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub const RUMBLE_ASKED: u32 = 1 << 16;
+
+/// `g_TkControlerPads[0][0]`: `state` (5: controller ready) and `actDirect`, the argument of `scePadSetActDirect`. The game
+/// has already applied its own Vibration option (Config menu) to it.
+fn rumble(ram: &[u8]) -> u32 {
+    const PAD: usize = 0x0078_acc8;
+    let byte = |a: usize| ram.get(PAD + a).map_or(0, |b| *b as u32);
+    RUMBLE_ASKED | if byte(159) == 5 { byte(184) | (byte(185) & 1) << 8 } else { 0 }
+}
+
 /// To call at the end of each picture.
 pub fn cheats(ram: &mut [u8]) {
+    RUMBLE.store(rumble(ram), Relaxed);
     apply_cheats(ram, &|k| CHEATS[k as usize].load(Relaxed));
     sigils(ram);
+    save_sphere(ram);
     const RECEIVED: usize = 0x0031_d6dc;
     if let Some(received) = ram.get(RECEIVED..RECEIVED + CAPTURES.len()) { for (place, n) in CAPTURES.iter().zip(received) { place.store(*n, Relaxed); } }
     // The script opens with the place of the map's name.
@@ -172,6 +187,24 @@ fn sigils(ram: &mut [u8]) {
         owned |= (*items >> (n % 8) & 1) << k;
     }
     SIGILS_OWNED.store(owned, Relaxed);
+}
+
+/// Fixes a slip of the original game. Near Besaid's beach (event 19), the script of the place hides effects 16 and 17 on
+/// arrival and never shows them again, but 16 is the light of the save sphere: the player holds out a hand and nothing
+/// happens. The effect is shown as soon as the script attaches it to the sphere, that is when the sphere is used.
+fn save_sphere(ram: &mut [u8]) {
+    const HIDES: [u8; 9] = [0xae, 16, 0, 0xae, 0, 0, 0xd8, 0x0d, 0x80];
+    const AT: usize = 35_754;
+    const EFFECTS: usize = 0x006e_7bfc;
+    /// `g_pppFpAttachments[16].flags`: attached (1), hidden (16).
+    const FLAGS: usize = 0x006e_7c00 + 16 * 0x50;
+    if word(ram, 0x0031_94d0) & 0xffff != 19 || word(ram, FLAGS) & 0x11 != 0x11 { return; }
+    let (script, effects) = (word(ram, SCRIPT) & 0x1ff_ffff, word(ram, EFFECTS) & 0x1ff_ffff);
+    if script == 0 || effects == 0 { return; }
+    let code = script + word(ram, script + 0x30) + AT;
+    let number = effects + 0x20 + 16 * 0x50 + 0x44;
+    if ram.get(code..code + HIDES.len()) != Some(&HIDES[..]) || ram.get(number..number + 2) != Some(&[16, 0][..]) { return; }
+    ram[FLAGS] &= !0x10;
 }
 
 /// Script of the current map.
@@ -267,6 +300,15 @@ mod tests {
     }
 
     #[test]
+    fn motors() {
+        let mut ram = vec![0u8; 0x0080_0000];
+        write(&mut ram, 0x0078_acc8 + 184, &[200, 1]);
+        assert_eq!(rumble(&ram), RUMBLE_ASKED);
+        ram[0x0078_acc8 + 159] = 5;
+        assert_eq!(rumble(&ram), RUMBLE_ASKED | 1 << 8 | 200);
+    }
+
+    #[test]
     fn sigils_one_at_a_time() {
         let mut ram = vec![0u8; 0x0080_0000];
         SIGILS_TO_GIVE.store(1 << 3, Relaxed);
@@ -278,6 +320,28 @@ mod tests {
         let before = ram.clone();
         sigils(&mut ram);
         assert!(ram == before);
+    }
+
+    #[test]
+    fn save_sphere_lights_up_only_there() {
+        let mut ram = vec![0u8; 0x0200_0000];
+        let (script, effects, flags) = (0x0100_0000usize, 0x0110_0000usize, 0x006e_8100);
+        write(&mut ram, SCRIPT, &(script as u32).to_le_bytes());
+        write(&mut ram, script + 0x30, &0x40u32.to_le_bytes());
+        write(&mut ram, script + 0x40 + 35_754, &[0xae, 16, 0, 0xae, 0, 0, 0xd8, 0x0d, 0x80]);
+        write(&mut ram, 0x006e_7bfc, &(effects as u32).to_le_bytes());
+        write(&mut ram, effects + 0x20 + 16 * 0x50 + 0x44, &[16, 0]);
+        for (event, before, after) in [(19u16, 0x10, 0x10), (19, 0x11, 1), (19, 1, 1), (20, 0x11, 0x11)] {
+            write(&mut ram, 0x0031_94d0, &event.to_le_bytes());
+            ram[flags] = before;
+            save_sphere(&mut ram);
+            assert_eq!(ram[flags], after, "event {event}, {before:#x}");
+        }
+        write(&mut ram, 0x0031_94d0, &19u16.to_le_bytes());
+        ram[flags] = 0x11;
+        ram[script + 0x40 + 35_755] = 15;
+        save_sphere(&mut ram);
+        assert_eq!(ram[flags], 0x11, "another script");
     }
 
     #[test]

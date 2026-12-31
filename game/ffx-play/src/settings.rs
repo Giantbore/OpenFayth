@@ -7,7 +7,7 @@ use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex};
 
 /// Player choices. `aniso`: 1 = original filter.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Choice { /** Buttons of each action of `SHORTCUTS`; 0: none. */ pub shortcuts: [u16; SHORTCUTS.len()], /** Rows of the internal picture: see `RESOLUTIONS`. */ pub lines_value: u16, pub wide_value: bool, pub smooth: bool, /** The window opens full screen, as the player left it. */ pub full_screen: bool, pub aniso: u16, /** Textures of the player's pack. */ pub hd: bool, /** Shadows cast by the game's light. */ pub shadows_value: bool, pub shadow: ffx_engine::shadows::Choice, /** Scene computed one notch lower, then enlarged by FSR 1. */ pub fsr: bool, /** FPS corner, 0 = hidden: see `COINS`. */ pub fps: u8, /** Shows during the logos how to open the menu. */ pub menu_hint: bool, /** Ask at the start whether a newer version exists. */ pub updates: bool, /** Text font: 0 = the game's, otherwise `police_nette::NAMES`. */ pub font_value: u8, /** Where that font applies: subtitles, menus, icons and damage. */ pub font_scope: [bool; 3], /** Pictures per second displayed, with in-between pictures; 0 = the game's own. */ pub smooth_value: u16, /** Volumes in percent: master, music, sound effects, voices. */ pub volumes: [u8; 4], /** Japanese voices, if their file is there: see `ffx_assets::language_value`. */ pub japanese_value: bool, /** Text language: 0 = the disc's, else `Language::id` of a pack; applied at once, see `live_language`. */ pub language: u8, /** Mods: see `Mods`. */ pub mods: Mods, /** Last version whose news were shown: see `news`. */ pub seen: u32 }
+pub struct Choice { /** Buttons of each action of `SHORTCUTS`; 0: none. */ pub shortcuts: [u16; SHORTCUTS.len()], /** Rows of the internal picture: see `RESOLUTIONS`. */ pub lines_value: u16, pub wide_value: bool, pub smooth: bool, /** The window opens full screen, as the player left it. */ pub full_screen: bool, pub aniso: u16, /** Textures of the player's pack. */ pub hd: bool, /** Shadows cast by the game's light. */ pub shadows_value: bool, pub shadow: ffx_engine::shadows::Choice, /** Scene computed one notch lower, then enlarged by FSR 1. */ pub fsr: bool, /** FPS corner, 0 = hidden: see `COINS`. */ pub fps: u8, /** Shows during the logos how to open the menu. */ pub menu_hint: bool, /** Ask at the start whether a newer version exists. */ pub updates: bool, /** Text font: 0 = the game's, otherwise `police_nette::NAMES`. */ pub font_value: u8, /** Where that font applies: subtitles, menus, icons and damage. */ pub font_scope: [bool; 3], /** Pictures per second displayed, with in-between pictures; 0 = the game's own. */ pub smooth_value: u16, /** Every picture waits for the screen, whatever the rate. */ pub vsync: bool, /** Volumes in percent: master, music, sound effects, voices. */ pub volumes: [u8; 4], /** Japanese voices, if their file is there: see `ffx_assets::language_value`. */ pub japanese_value: bool, /** Text language: 0 = the disc's, else `Language::id` of a pack; applied at once, see `live_language`. */ pub language: u8, /** Mods: see `Mods`. */ pub mods: Mods, /** Last version whose news were shown: see `news`. */ pub seen: u32 }
 
 /// Everything the player may put on buttons of their choice: names in the settings file, in the order of `menu::shortcut_line`.
 pub const SHORTCUTS: [&str; 42] = ["quick_save", "quick_load", "full_screen", "resolution", "widescreen", "frame_rate", "fps_counter", "fsr", "antialias", "anisotropy", "hd_textures",
@@ -104,12 +104,17 @@ impl Choice {
                 "shadows_by_scenery" => c.shadow.of_scenery = v != 0,
                 "shadow_strength" => c.shadow.force = v.min(2) as u8,
                 "fsr" => c.fsr = v != 0,
+                "vsync" => c.vsync = v != 0,
                 "font" => c.font_value = (v as usize).min(NAMES.len() - 1) as u8,
                 "font_subtitles" => c.font_scope[0] = v != 0,
                 "font_menus" => c.font_scope[1] = v != 0,
                 "font_icons" => c.font_scope[2] = v != 0,
                 // 200: former maximum.
-                "frame_rate" => c.smooth_value = if v >= 200 { FRAME_RATES[7] } else { FRAME_RATES.into_iter().rfind(|&n| n as u32 <= v).unwrap_or(0) },
+                "frame_rate" => {
+                    c.smooth_value = if v >= 200 { FRAME_RATES[7] } else { FRAME_RATES.into_iter().rfind(|&n| n as u32 <= v).unwrap_or(0) };
+                    // Older files say nothing of `vsync`, written after this line: up to 60 the picture was always locked to the screen.
+                    c.vsync = (1..=60).contains(&c.smooth_value);
+                }
                 k if VOLUMES.contains(&k) => c.volumes[VOLUMES.iter().position(|n| *n == k).unwrap()] = v.min(100) as u8,
                 "japanese_voices" => c.japanese_value = v != 0,
                 "language" => c.language = v.min(5) as u8,
@@ -144,7 +149,7 @@ impl Choice {
     pub fn pace_smooth(&self) -> u32 { if SPEED.load(Relaxed) > 100 { 0 } else { self.smooth_value as u32 } }
     fn text_value(&self) -> String {
         let m = &self.mods;
-        format!("resolution={}\nfull_screen={}\nwidescreen={}\nantialias={}\nanisotropy={}\nhd_textures={}\nshadows={}\nfsr={}\nfps_counter={}\nmenu_hint={}\ncheck_updates={}\nfont={}\nframe_rate={}\njapanese_voices={}\nlanguage={}\n", self.lines_value, self.full_screen as u8, self.wide_value as u8, self.smooth as u8, self.aniso, self.hd as u8, self.shadows_value as u8, self.fsr as u8, self.fps, self.menu_hint as u8, self.updates as u8, self.font_value, self.smooth_value, self.japanese_value as u8, self.language) + &std::iter::zip(VOLUMES, self.volumes).map(|(n, v)| format!("{n}={v}\n")).collect::<String>()
+        format!("resolution={}\nfull_screen={}\nwidescreen={}\nantialias={}\nanisotropy={}\nhd_textures={}\nshadows={}\nfsr={}\nfps_counter={}\nmenu_hint={}\ncheck_updates={}\nfont={}\nframe_rate={}\nvsync={}\njapanese_voices={}\nlanguage={}\n", self.lines_value, self.full_screen as u8, self.wide_value as u8, self.smooth as u8, self.aniso, self.hd as u8, self.shadows_value as u8, self.fsr as u8, self.fps, self.menu_hint as u8, self.updates as u8, self.font_value, self.smooth_value, self.vsync as u8, self.japanese_value as u8, self.language) + &std::iter::zip(VOLUMES, self.volumes).map(|(n, v)| format!("{n}={v}\n")).collect::<String>()
             + &format!("shadows_on_characters={}\nshadows_by_characters={}\nshadows_by_scenery={}\nshadow_strength={}\n", self.shadow.on_characters as u8, self.shadow.of_characters as u8, self.shadow.of_scenery as u8, self.shadow.force)
             + &format!("mod_encounters={}\nmod_sensor={}\nmod_ap_all={}\nmod_detailed={}\nmod_skip={}\nmod_speed={}\nmod_buttons={}\nmod_damage={}\nmod_defense={}\nmod_ap={}\nmod_enemies={}\nmod_enemy_hp={}\n", m.encounters, m.sensor as u8, m.ap_all as u8, m.detailed as u8, m.skip_value as u8, m.speed, m.buttons_value, m.damage, m.defense, m.ap, m.enemies, m.enemy_hp)
             + &std::iter::zip(SHORTCUTS, self.shortcuts).filter(|s| s.1 != 0).map(|(n, b)| format!("shortcut_{n}={b}\n")).collect::<String>()
@@ -168,7 +173,7 @@ pub fn languages() -> &'static (Option<Language>, Vec<Language>) {
 /// Choices in force.
 pub fn choice() -> Choice {
     *CHOICE.lock().unwrap().get_or_insert_with(|| {
-        let depart = Choice { lines_value: lines_value(std::env::var("FFX_NATIVE_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1)), wide_value: *ps2_rt::FFX_169, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], shortcuts: [0; SHORTCUTS.len()], smooth_value: 0, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 };
+        let depart = Choice { lines_value: lines_value(std::env::var("FFX_NATIVE_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1)), wide_value: *ps2_rt::FFX_169, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], shortcuts: [0; SHORTCUTS.len()], smooth_value: 0, vsync: false, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 };
         let c = { crate::earlier::carry_over(&file_value(), &crate::save_states::folder()); std::fs::read_to_string(file_value()) }.map_or(Choice { seen: crate::news::CURRENT, ..depart }, |t| Choice::read_data(&t, depart));
         apply(&c);
         c
@@ -323,7 +328,7 @@ pub fn rule(c: Choice) {
 }
 
 /// Size of the FPS on screen, in game pixels (512 x 416).
-pub const FPS_SIZE: [f32; 2] = [232.0, 20.0];
+pub const FPS_SIZE: [f32; 2] = [252.0, 20.0];
 
 /// How to open the menu, shown during the logos. With a keyboard only, F2 opens it at any time.
 pub fn image_hint(keyboard: bool) -> Image {
@@ -353,9 +358,23 @@ pub fn image_fps(text_value: &str) -> Image {
     let [l, h] = FPS_SIZE.map(|t| t as usize * 3);
     let mut b = vec![0u8; l * h * 4];
     font::fill_rounded(&mut b, l, h, 0, 0, l, h, 12.0, [10, 14, 24, 255]);
-    let body_value = 39.0 * ((l as f32 - 28.0) / font::text_width(text_value, 39.0, true)).min(1.0);
-    let x = (l as f32 - font::text_width(text_value, body_value, true)) / 2.0;
-    font::trace_text(&mut b, l, h, x, 31.0 + body_value * 0.36, text_value, [235, 240, 250, 255], body_value, true);
+    // Measures: a column each, as wide as its longest number, so that nothing moves when a digit comes or goes. A message has none.
+    let columns: Vec<&str> = text_value.split("  ").collect();
+    let number = |w: &str| w == "?" || w.parse::<u32>().is_ok();
+    let full = |c: &str| if columns.len() < 2 { c.to_string() } else {
+        let digits = if c.starts_with("RAM") { 4 } else { 3 };
+        c.split(' ').map(|w| if number(w) { "0".repeat(w.len().max(digits)) } else { w.into() }).collect::<Vec<_>>().join(" ")
+    };
+    let widest: Vec<String> = columns.iter().map(|c| full(c)).collect();
+    let body_value = 39.0 * ((l as f32 - 28.0) / font::text_width(&widest.join("  "), 39.0, true)).min(1.0);
+    let width = |t: &str| font::text_width(t, body_value, true);
+    let mut x = (l as f32 - width(&widest.join("  "))) / 2.0;
+    for (c, w) in columns.iter().zip(&widest) {
+        // "60 FPS": the number goes against its unit, which stays in place.
+        let shift = if c.split(' ').next().is_some_and(number) { width(w) - width(c) } else { 0.0 };
+        font::trace_text(&mut b, l, h, x + shift, 31.0 + body_value * 0.36, c, [235, 240, 250, 255], body_value, true);
+        x += width(w) + width("  ");
+    }
     Image { width_value: l as u32, height_value: h as u32, rgba: b, key_value: Default::default(), name_value: None }
 }
 
@@ -363,10 +382,21 @@ pub fn image_fps(text_value: &str) -> Image {
 mod tests {
     use super::*;
 
+    /// The words of the counter stay in place whatever the numbers: only the columns of digits change.
+    #[test]
+    fn counter_stays_in_place() {
+        let [a, b] = ["58 FPS  GPU 99 %  CPU 7 %  RAM 613 MB", "120 FPS  GPU 100 %  CPU 11 %  RAM 1021 MB"].map(|t| image_fps(t));
+        let l = a.width_value as usize;
+        let column = |i: &Image, x: usize| (0..i.height_value as usize).map(|y| i.rgba[(y * l + x) * 4 + 1]).collect::<Vec<_>>();
+        let same: Vec<bool> = (0..l).map(|x| column(&a, x) == column(&b, x)).collect();
+        assert!(same.iter().filter(|s| **s).count() * 2 > l, "{}", same.iter().filter(|s| **s).count());
+        assert!(same[..14].iter().chain(&same[l - 14..]).all(|s| *s));
+    }
+
     #[test]
     fn choice_guards_and_reread() {
-        let d = Choice { lines_value: 416, wide_value: false, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], shortcuts: [0; SHORTCUTS.len()], smooth_value: 0, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 };
-        let c = Choice { lines_value: 1080, wide_value: true, smooth: true, full_screen: true, aniso: 8, fps: 4, menu_hint: false, updates: false, font_value: 8, font_scope: [false, true, false], shortcuts: [0; SHORTCUTS.len()], smooth_value: 144, volumes: [0, 50, 100, 10], japanese_value: true, language: 3, hd: true, shadows_value: true, shadow: ffx_engine::shadows::Choice { on_characters: true, of_characters: false, of_scenery: false, force: 2 }, fsr: true, mods: Mods { encounters: 0, sensor: true, ap_all: true, damage: 150, defense: 200, ap: 1000, enemies: 50, enemy_hp: 500, detailed: true, skip_value: true, speed: 200, buttons_value: BTN_L3, gil: 300, cheats: [true, false, true, false, false, true, true, true, true] }, seen: 10303 };
+        let d = Choice { lines_value: 416, wide_value: false, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], shortcuts: [0; SHORTCUTS.len()], smooth_value: 0, vsync: false, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 };
+        let c = Choice { lines_value: 1080, wide_value: true, smooth: true, full_screen: true, aniso: 8, fps: 4, menu_hint: false, updates: false, font_value: 8, font_scope: [false, true, false], shortcuts: [0; SHORTCUTS.len()], smooth_value: 144, vsync: true, volumes: [0, 50, 100, 10], japanese_value: true, language: 3, hd: true, shadows_value: true, shadow: ffx_engine::shadows::Choice { on_characters: true, of_characters: false, of_scenery: false, force: 2 }, fsr: true, mods: Mods { encounters: 0, sensor: true, ap_all: true, damage: 150, defense: 200, ap: 1000, enemies: 50, enemy_hp: 500, detailed: true, skip_value: true, speed: 200, buttons_value: BTN_L3, gil: 300, cheats: [true, false, true, false, false, true, true, true, true] }, seen: 10303 };
         assert_eq!(Choice::read_data(&c.text_value(), d), c);
         // Damaged file: bounds respected, the rest ignored.
         assert_eq!(Choice::read_data("resolution=99999\nanisotropy=5\nwidescreen=oui\n???", d), Choice { lines_value: 2160, aniso: 4, ..d });
@@ -378,6 +408,7 @@ mod tests {
         assert_eq!(Choice::read_data("mod_speed=0\nmod_damage=7\nmod_enemies=1000\nmod_encounters=7\nmod_buttons=9", d), d);
         assert_eq!([(720, false), (720, true), (1080, true), (416, true)].map(|(lines_value, fsr)| Choice { lines_value, fsr, ..d }.lines_scene()), [720, 480, 720, 416]);
         assert_eq!(Choice::read_data("fps_counter=9", d).fps, 4);
+        assert_eq!(["frame_rate=60", "frame_rate=144", "frame_rate=60\nvsync=0", "frame_rate=1000\nvsync=1"].map(|t| Choice::read_data(t, d).vsync), [true, false, false, true]);
         for (lu, guard_value) in [(20, 0), (30, 30), (60, 60), (143, 120), (200, 1000), (1000, 1000)] { assert_eq!(Choice::read_data(&format!("frame_rate={lu}"), d).smooth_value, guard_value); }
         assert_eq!(Choice::read_data("font=99", d).font_value as usize, NAMES.len() - 1);
     }
@@ -432,7 +463,7 @@ mod tests {
         assert_eq!([9010, 9020].map(|t| k.turn(0, at(t))), [(0, false); 2]);
     }
 
-    fn plain() -> Choice { Choice { lines_value: 416, wide_value: false, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], shortcuts: [0; SHORTCUTS.len()], smooth_value: 0, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 } }
+    fn plain() -> Choice { Choice { lines_value: 416, wide_value: false, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], shortcuts: [0; SHORTCUTS.len()], smooth_value: 0, vsync: false, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 } }
 
     #[test]
     fn combination_speed() {

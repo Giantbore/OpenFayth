@@ -4017,7 +4017,7 @@ impl Ctx {
     /// rhythm is decided separately by `crate::presentation`.
     /// `FFX_PACE_SPIN=0` keeps the exact historical path (see frame_pacing.rs).
     fn pace_vblank(&self) {
-        if !crate::frame_pacing::pace_required() || crate::frame_pacing::PASS.load(std::sync::atomic::Ordering::Relaxed) {
+        if !crate::frame_pacing::pace_required() || crate::frame_pacing::unpaced() {
             return;
         }
         crate::frame_pacing::wait_for_vblank(self.vblank_frames, vbl_hz() * crate::frame_pacing::SPEED.load(std::sync::atomic::Ordering::Relaxed) as f64 / 100.0);

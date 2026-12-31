@@ -6,6 +6,7 @@ pub use ffx_packs;
 pub mod battle_lines;
 pub mod battle_ui;
 pub mod effects;
+pub mod half_effects;
 pub mod enlarge;
 pub mod map_effects;
 pub mod smooth_motion;
@@ -147,6 +148,8 @@ pub struct Engine {
     /// One filter per edge combination (bit 0: S, bit 1: T).
     filters: [wgpu::Sampler; 4],
     filters_hd: [wgpu::Sampler; 4],
+    /// Sea and waves (`send_image_calm`): the smallest levels are left out, they would erase the waves.
+    filters_calm: [wgpu::Sampler; 4],
     /// Anisotropic filter chosen by the player: filters and making of the reduced levels; absent = original image.
     ends: std::sync::Mutex<Option<[wgpu::Sampler; 4]>>,
     /// [blend][fog]
@@ -317,6 +320,8 @@ impl Engine {
             mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }));
         let filters_hd = std::array::from_fn(|b| device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: edge(b & 1), address_mode_v: edge(b & 2),
             mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::FilterMode::Linear, ..Default::default() }));
+        let filters_calm = std::array::from_fn(|b| device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: edge(b & 1), address_mode_v: edge(b & 2), lod_max_clamp: 2.5,
+            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::FilterMode::Linear, ..Default::default() }));
         let code = device.create_shader_module(wgpu::include_wgsl!("scenery.wgsl"));
         let plan = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&plan_view, &plan_image], push_constant_ranges: &[] });
         let tube = |m: Blend, mist: bool| {
@@ -343,7 +348,7 @@ impl Engine {
             })
         };
         let tubes = [Blend::Opaque, Blend::Alpha, Blend::Additive].map(|m| [tube(m, false), tube(m, true)]);
-        Ok(Engine { background: Default::default(), current_view: Default::default(), sent_view: [0; 40].into(), adapter: map_value, device, file, name_value, view_value, link_view, plan_view, plan_image, filters, filters_hd, ends: Default::default(), tubes })
+        Ok(Engine { background: Default::default(), current_view: Default::default(), sent_view: [0; 40].into(), adapter: map_value, device, file, name_value, view_value, link_view, plan_view, plan_image, filters, filters_hd, filters_calm, ends: Default::default(), tubes })
     }
 
     /// GPU buffer filled once.
@@ -361,10 +366,19 @@ impl Engine {
 
     /// Like `send_image_kept`, with the reduced versions already made (`reductions`) or none.
     pub(crate) fn send_image_with(&self, i: &map::Image, done_value: &[(Vec<u8>, [u32; 2])]) -> (wgpu::Texture, [wgpu::BindGroup; 4]) {
+        let ends = if i.key_value.est_film() { None } else { self.ends.lock().unwrap().clone() };
+        self.send_image_filtered(i, done_value, ends)
+    }
+
+    /// Image that slides over a surface of the scene (sea, waves). Seen from the side and far away, its details are smaller
+    /// than a pixel: the original image alone jumps from one to another at each picture and the sea flickers. The reduced
+    /// levels calm it, at no cost for the graphics chip.
+    pub(crate) fn send_image_calm(&self, i: &map::Image) -> [wgpu::BindGroup; 4] { self.send_image_filtered(i, &[], Some(self.ends.lock().unwrap().clone().unwrap_or_else(|| self.filters_calm.clone()))).1 }
+
+    fn send_image_filtered(&self, i: &map::Image, done_value: &[(Vec<u8>, [u32; 2])], ends: Option<[wgpu::Sampler; 4]>) -> (wgpu::Texture, [wgpu::BindGroup; 4]) {
         // Video screens are also the target of the conversion pass (video_scene).
         let target_value = if i.key_value.est_film() { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::empty() };
         let size_value = wgpu::Extent3d { width: i.width_value, height: i.height_value, depth_or_array_layers: 1 };
-        let ends = if i.key_value.est_film() { None } else { self.ends.lock().unwrap().clone() };
         let levels_value = if ends.is_some() { i.width_value.max(i.height_value).max(1).ilog2() + 1 } else { 1 };
         let t = self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: size_value, mip_level_count: levels_value, sample_count: 1, dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | target_value, view_formats: &[] });

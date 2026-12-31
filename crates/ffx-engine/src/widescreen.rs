@@ -25,6 +25,11 @@ const NEAR: f32 = 48.0;
 /// Battle, bottom right: the names stand apart from their HP when no coloured band links them. Top of that area, widest gap.
 const TEAM_TOP: f32 = 330.0;
 const TEAM_GAP: f32 = 40.0;
+/// The band of the character whose turn it is starts here; on the third line it touches the bottom rule of the commands.
+const BAND_START: f32 = 200.0;
+/// Narrowest piece of the band (its faded start); letters are smaller.
+const BAND_WIDTH: f32 = 20.0;
+const COMMANDS_END: f32 = 215.0;
 /// Quads closer than this: same block.
 const JOINED: f32 = 6.0;
 /// A small isolated element (cursor, damage digits) designates a point of the scene: it does not move.
@@ -111,12 +116,16 @@ pub fn gaps_value(file: &[ElementInterface], framing: Framing, margin: f32) -> V
     for (e, _) in r.iter_mut().zip(file.iter().zip(&boxes)).filter(|(_, (q, b))| q.atlas != WHITE && veil(b)) { *e = [-margin, margin]; }
     let mut order: Vec<usize> = (0..file.len()).filter(|&i| !veil(&boxes[i]) && !((bar || frame_value) && top_value(&boxes[i])) && !name_value(&boxes[i])).collect();
     order.sort_by(|&a, &b| boxes[a][1].total_cmp(&boxes[b][1]));
+    // Battle: the band belongs to the HP on the right, never to the commands on the left.
+    let band = |b: &[f32; 4]| b[1] >= TEAM_TOP && b[0] >= BAND_START && b[2] - b[0] >= BAND_WIDTH;
+    let commands = |b: &[f32; 4]| b[0] < BAND_START && b[2] <= COMMANDS_END;
+    let apart = |a: &[f32; 4], b: &[f32; 4]| framing == Framing::Game && (band(a) && commands(b) || band(b) && commands(a));
     for (n, &i) in order.iter().enumerate() {
         let a = boxes[i];
         for &j in &order[n + 1..] {
             let b = boxes[j];
             if b[1] > a[3] + JOINED { break; }
-            if b[0] <= a[2] + JOINED && a[0] <= b[2] + JOINED {
+            if b[0] <= a[2] + JOINED && a[0] <= b[2] + JOINED && !apart(&a, &b) {
                 let (x, y) = (root_value(&mut chef, i), root_value(&mut chef, j));
                 chef[x] = y;
             }
@@ -184,6 +193,16 @@ mod tests {
         // Two names, their HP, and damage over an enemy at the same height.
         let f = [q(270.0, 352.0, 300.0, 364.0), q(276.0, 374.0, 306.0, 386.0), q(330.0, 350.0, 490.0, 366.0), q(330.0, 368.0, 490.0, 390.0), q(150.0, 360.0, 170.0, 372.0)];
         assert_eq!(gaps_value(&f, Framing::Game, 86.0), [[86.0; 2], [86.0; 2], [86.0; 2], [86.0; 2], [0.0; 2]]);
+    }
+
+    #[test]
+    fn third_character_band() {
+        // Commands and their bottom rule; band of the third character, its HP, turn order linked to them.
+        let f = [q(0.0, 330.0, 150.0, 401.0), q(0.0, 407.0, 168.0, 408.0), q(168.0, 407.0, 208.0, 408.0), q(206.0, 390.0, 256.0, 391.0), q(206.0, 409.0, 256.0, 410.0),
+            q(206.0, 390.0, 230.0, 409.0), q(230.0, 390.0, 512.0, 409.0), q(334.0, 391.0, 491.0, 407.0), q(438.0, 43.0, 512.0, 397.0)];
+        let e = gaps_value(&f, Framing::Game, 86.0);
+        assert_eq!(e[..3], [[-86.0; 2]; 3]);
+        assert_eq!(e[3..], [[86.0; 2]; 6]);
     }
 
     #[test]

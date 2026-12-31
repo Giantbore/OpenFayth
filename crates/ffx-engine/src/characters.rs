@@ -175,11 +175,13 @@ const VEC4_INSTANCE: usize = VEC4_HEAD + SIMULATED_MAX;
 const LIFE_DURATION: u64 = 300;
 /// Same thing as long as the map stays the same: an actor that leaves the screen and comes back is not rebuilt.
 const DURATION_ON_MAP: u64 = 4500;
+/// Handhelds and phones, some with 1 GB of memory in all; a computer keeps more rather than making the textures again.
+const SMALL: bool = cfg!(any(target_os = "android", all(target_os = "linux", target_arch = "aarch64")));
 /// Memory of the texture arrays beyond which the least recent ones go.
-const ARRAYS_MAX: u64 = 32 << 20;
+const ARRAYS_MAX: u64 = if SMALL { 32 } else { 96 } << 20;
 /// Memory of the decoded textures beyond which the least recent ones go. The eyes, the brows and the mouth of a face move
 /// separately: every mix of them is a whole texture, and a long scene shows hundreds.
-const TEXTURES_MAX: u64 = 32 << 20;
+const TEXTURES_MAX: u64 = if SMALL { 32 } else { 96 } << 20;
 /// With a texture pack, a texture that comes back is read from the disk again: more are kept.
 const TEXTURES_MAX_PACK: u64 = 256 << 20;
 /// Pictures during which a texture is never freed for lack of room: the engine may still be drawing it.

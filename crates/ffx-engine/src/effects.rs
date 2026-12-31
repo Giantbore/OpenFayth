@@ -1043,6 +1043,13 @@ impl Textures {
         Ok(t)
     }
 
+    /// Textures of a single OEF2 file, decompressed.
+    pub fn of_file(oef2: &[u8]) -> Result<Textures, String> {
+        let mut t = Textures::default();
+        t.add_value(oef2)?;
+        Ok(t)
+    }
+
     /// Animated textures of the map. `geometry`: decompressed geometry file (MAP1). Returns their number.
     pub fn add_animations(&mut self, geometry: &[u8]) -> usize {
         let word_value = |o: usize| geometry.get(o..o + 4).map_or(0, |v| u32::from_le_bytes(v.try_into().unwrap()) as usize);
@@ -1315,6 +1322,19 @@ fn choose_resumes(r: Vec<usize>) -> Vec<usize> {
     (1..=n).map(|i| r[i * r.len() / n - 1]).collect()
 }
 
+/// Screens of layers beyond which the effects are drawn aside: a copy of the depth and an addition cost about one.
+const HEAVY: f32 = 2.0;
+
+/// Screens covered by a sprite, and texels shown.
+fn cover(i: &Instance, size_value: [f32; 2]) -> [f32; 2] {
+    if i.corners.iter().any(|c| c[3] <= 0.0) { return [0.0; 2]; }
+    let area = |p: [[f32; 2]; 4]| { let t = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0; t(p[0], p[1], p[2]) + t(p[1], p[2], p[3]) };
+    let place = i.corners.map(|c| [c[0] / c[3], c[1] / c[3]]);
+    let (whole, seen) = (area(place), area(place.map(|c| c.map(|v| v.clamp(-1.0, 1.0)))));
+    if whole <= 0.0 { return [0.0; 2]; }
+    [seen / 4.0, area(i.uv) * size_value[0] * size_value[1] * (seen / whole).min(1.0)]
+}
+
 /// An instanced draw: consecutive instances of the same texture and the same blend.
 struct Batch {
     key_value: u64,
@@ -1396,6 +1416,8 @@ pub struct Effects {
     resumes: Vec<usize>,
     /// Instances of the image, memory reused from one image to the next.
     instances: Vec<Instance>,
+    /// Screens covered by the layers of the image, and texels they show; `None`: they cannot be drawn aside.
+    cover: Option<[f32; 2]>,
 }
 
 /// Tests (`FFX_MISSING_ENGINE`): each effect texture not found, at the 1st, 100th and 1000th draw.
@@ -1444,7 +1466,7 @@ impl Effects {
         }));
         let buffer_value = m.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (INSTANCES_MAX * std::mem::size_of::<Instance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Effects { pack: Default::default(), tubes, screen: None, buffer_value, images: HashMap::new(), views: HashMap::new(), batches: Vec::new(), resumes: Vec::new(), instances: Vec::new() }
+        Effects { pack: Default::default(), tubes, screen: None, buffer_value, images: HashMap::new(), views: HashMap::new(), batches: Vec::new(), resumes: Vec::new(), instances: Vec::new(), cover: None }
     }
 
     /// A draw without surface with each tube: some drivers only finish a shader at its first draw, which would
@@ -1497,6 +1519,11 @@ impl Effects {
             *place = Some((m.links_image(view_value), size_value));
             self.views.insert(key_value, view_value.clone());
         }
+    }
+
+    /// Worth drawing in a picture half as large: several screens of layers, all blurred enough at this size to lose nothing.
+    pub fn heavy(&self, size_value: [u32; 2]) -> bool {
+        self.cover.is_some_and(|[screens, texels]| screens > HEAVY && screens * (size_value[0] * size_value[1]) as f32 > 4.0 * texels)
     }
 
     /// Copies the image already drawn (on the GPU) for the refraction.
@@ -1565,7 +1592,7 @@ impl Effects {
         for s in sprites {
             if s.tex0 == TEX0_SCREEN && kept.len() < INSTANCES_MAX { kept.push(s); continue; }
             let new = !self.images.contains_key(&key_value(s));
-            let image = self.images.entry(key_value(s)).or_insert_with(|| s.anime.and_then(|a| textures.decode_animation(a)).or_else(|| textures.decode(s.tex0)).map(|i| (m.send_image(&i), [i.width_value as f32, i.height_value as f32])));
+            let image = self.images.entry(key_value(s)).or_insert_with(|| s.anime.and_then(|a| textures.decode_animation(a)).or_else(|| textures.decode(s.tex0)).map(|i| (if s.repeat && !s.without_z { m.send_image_calm(&i) } else { m.send_image(&i) }, [i.width_value as f32, i.height_value as f32])));
             let found = image.is_some();
             if new && found && s.anime.is_none() { if let Some(pack) = &pack { self.request_pack(m, pack, textures, key_value(s), s.tex0); } }
             if found && kept.len() < INSTANCES_MAX { kept.push(s) } else { ignores += 1; if !found { missing_reading(s, textures); } }
@@ -1615,6 +1642,19 @@ impl Effects {
         }
         self.resumes = choose_resumes(std::mem::take(&mut self.resumes));
         m.file.write_buffer(&self.buffer_value, 0, bytes_value(&data_value));
+        // Only additions can be summed aside. A pack's images are finer than the disc's: not reduced.
+        let aside = pack.is_none() && data_value.len() <= 1000 && self.batches.iter().all(|l| l.mode == 0 && !l.write_z);
+        self.cover = aside.then(|| {
+            let mut total = [0.0f32; 2];
+            for l in &self.batches {
+                let Some(Some((_, size_value))) = self.images.get(&l.key_value) else { continue };
+                for i in &data_value[l.instances.start as usize..l.instances.end as usize] {
+                    let c = cover(i, *size_value);
+                    total = [total[0] + c[0], total[1] + c[1]];
+                }
+            }
+            total
+        });
         self.instances = data_value;
         ignores
     }

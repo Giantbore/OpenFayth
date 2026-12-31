@@ -357,6 +357,8 @@ fn photo(c: &mut Ctx) {
 
 /// [last picture, picture in progress]: shapes and meshes drawn by the spell and battle effect modules.
 static SORTS: Mutex<[Vec<CallSpell>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+/// Particle drawings of the sphere grid (activation of a node, warp...), apart: they have their own textures and layer.
+static SPHERE_GRID: Mutex<[Vec<CallSpell>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
 
 /// Scenery particles reset to the start or removed after their last drawing, at the last pass of `pppFpLoop`, and
 /// picture number of that pass. Follows the memory and not `image_end`: the picture is read back after this pass.
@@ -434,6 +436,7 @@ fn rain(c: &mut Ctx) {
 }
 
 /// Spell drawings of the last finished picture.
+pub fn with_sphere_grid<R>(f: impl FnOnce(&[CallSpell]) -> R) -> R { f(&SPHERE_GRID.lock().unwrap()[0]) }
 pub fn sorts_image() -> Vec<CallSpell> { SORTS.lock().unwrap()[0].clone() }
 
 /// The same, ready without copy. `f` must not call `sorts_image` again.
@@ -517,10 +520,12 @@ fn palette_gradient(c: &mut Ctx) {
 fn drawing_spell(c: &mut Ctx, function: u32) {
     let map_value = spells::map_drawing(c.u32(31)) && refraction::is_map(&c.ram);
     // Spells and effects of a monster (a boss's glows): their resources may be in the heap, outside the modules.
-    let effect = spells::effect_drawing(c.u32(31))
+    let sphere_grid = spells::particle_drawing(c.u32(31)) && spells::of_sphere_grid(|a| c.lw(a)) && ffx_engine::sphere_grid::open_value(&c.ram);
+    let effect = sphere_grid || spells::effect_drawing(c.u32(31))
         || !map_value && spells::particle_drawing(c.u32(31)) && !refraction::is_map(&c.ram) && !spells::of_sphere_grid(|a| c.lw(a));
     let (call, end_list) = spells::note_de(function, c.u32(A0), c.u32(A0 + 1), map_value || effect, |a| c.lw(a));
     match call {
+        Some(a) if sphere_grid => SPHERE_GRID.lock().unwrap()[1].push(a),
         Some(a) if map_value => {
             let d = effects::direct_drawing(&c.ram, a);
             LAST_VALUE.lock().unwrap().1.push(d)
@@ -671,7 +676,7 @@ thread_local! { static ORIGINAL: std::cell::Cell<u32> = const { std::cell::Cell:
 /// Original function currently being called through its observed version.
 pub fn ignored(address_value: u32) -> bool { ORIGINAL.get() == address_value }
 /// Observed then run as they are: never held back by the dispatcher.
-pub const OBSERVED: [u32; 29] = [SCREEN_CHARACTERS, WINDOWS_MESSAGE, WINDOWS_BATTLE, ffx_engine::characters::CH_DRAW_MAIN_SITUATION, ripples::DRAWING_MIST, refraction::DRAWING_REFRACTION, spells::OP_OVL_EFFECT_INIT, spells::OP_OEF2_TEXTURE_LOAD, spells::OP_OEF2_CLUT_LOAD, crate::mods::MS_BATTLE_ENCOUNT_EXE, crate::mods::TO_CONV_ALBHED_WORD, crate::mods::MS_MENU_CHECK_LOOK, crate::mods::MS_BTL_GET_TERM, crate::mods::MS_CALC_DAMAGE_COMMAND, ATEL_STREAM_SEEK, AUDIO_DMA, EFFECTS_VIEW, SCENERY_VIEW, OBJECTS_VIEW, LEAVES_VIEW, TO_SEQ_GET_POINT, COUNTERS_SNAPSHOT, PPP_FP_LOOP, PPP_POBJECT_CON2, PPP_DELETE_POBJECT, spells::YI_RECT_TO_OMD, spells::YI_POLY_TEX_MAP_XZ, battle_lines::OPUS_MDC_BREAK_CALC_DRAW,
+pub const OBSERVED: [u32; 30] = [SCREEN_CHARACTERS, FAR_CHARACTERS, WINDOWS_MESSAGE, WINDOWS_BATTLE, ffx_engine::characters::CH_DRAW_MAIN_SITUATION, ripples::DRAWING_MIST, refraction::DRAWING_REFRACTION, spells::OP_OVL_EFFECT_INIT, spells::OP_OEF2_TEXTURE_LOAD, spells::OP_OEF2_CLUT_LOAD, crate::mods::MS_BATTLE_ENCOUNT_EXE, crate::mods::TO_CONV_ALBHED_WORD, crate::mods::MS_MENU_CHECK_LOOK, crate::mods::MS_BTL_GET_TERM, crate::mods::MS_CALC_DAMAGE_COMMAND, ATEL_STREAM_SEEK, AUDIO_DMA, EFFECTS_VIEW, SCENERY_VIEW, OBJECTS_VIEW, LEAVES_VIEW, TO_SEQ_GET_POINT, COUNTERS_SNAPSHOT, PPP_FP_LOOP, PPP_POBJECT_CON2, PPP_DELETE_POBJECT, spells::YI_RECT_TO_OMD, spells::YI_POLY_TEX_MAP_XZ, battle_lines::OPUS_MDC_BREAK_CALC_DRAW,
     battle_lines::OPUS_ENCOUNT5_DRAW];
 pub(crate) fn original(c: &mut Ctx, address_value: u32) {
     ORIGINAL.set(address_value);
@@ -728,6 +733,29 @@ fn screen_characters(c: &mut Ctx) {
     c.set32(A0 + 1, matrix);
     original(c, SCREEN_CHARACTERS);
     for i in 0..4 { c.ww(matrix + 16 * i, before_value[i as usize]); }
+}
+
+/// `Ch_CullByDistance(character)`: non-zero if the character is off the screen or further than its own limit (`clipZ`).
+/// That limit spared the console: people vanished in full view when the camera moved back. Here a character on the screen
+/// is only hidden by it when it is tiny.
+const FAR_CHARACTERS: u32 = 0x0010_b558;
+/// Larger side on the screen under which a far character stays hidden, in sixteenths of a line of the original picture (416).
+const TINY_CHARACTER: f32 = 4.0 * 16.0;
+fn far_characters(c: &mut Ctx) {
+    let character = c.u32(A0);
+    original(c, FAR_CHARACTERS);
+    if c.u32(V0) != 0 && stays_shown(&mut c.ram, ffx_engine::place(character)) { c.set32(V0, 0); }
+}
+/// Takes the "too far" mark (0x20) off a character large enough to be seen, if it is the only reason to hide it.
+fn stays_shown(ram: &mut [u8], character: usize) -> bool {
+    const CLIP_Z: usize = 0x180;
+    const HIDE_FLAGS: usize = 0x18c;
+    const SCREEN_SIZE: usize = 0x524;
+    let f = |a: usize| ram.get(character + a..character + a + 4).map_or(0.0, |b| f32::from_le_bytes(b.try_into().unwrap()));
+    // A limit of zero is a script hiding someone on purpose.
+    if ram.get(character + HIDE_FLAGS) != Some(&0x20) || f(CLIP_Z) <= 0.0 || f(SCREEN_SIZE) < TINY_CHARACTER { return false; }
+    ram[character + HIDE_FLAGS] = 0;
+    true
 }
 /// `ScreenProjection(matrix)`.
 fn leaves_view(c: &mut Ctx) { let m = c.u32(A0); original(c, LEAVES_VIEW); widen_projection(c, m); }
@@ -827,6 +855,10 @@ fn clot_image(ram: &[u8]) {
     drawings.swap(0, 1);
     drawings[1].clear();
     drop(drawings);
+    let mut grid = SPHERE_GRID.lock().unwrap();
+    grid.swap(0, 1);
+    grid[1].clear();
+    drop(grid);
     let mut drops = WEATHER.lock().unwrap();
     drops.swap(0, 1);
     drops[1].clear();
@@ -885,6 +917,7 @@ pub static TABLE: &[Rewritten] = &[
     Rewritten { address_value: EFFECTS_VIEW, name_value: "pppCheckViewCylinder", f: effects_view },
     Rewritten { address_value: SCENERY_VIEW, name_value: "yiRender_setfrustum", f: scenery_view },
     Rewritten { address_value: SCREEN_CHARACTERS, name_value: "Ch_CalcScreenBounds", f: screen_characters },
+    Rewritten { address_value: FAR_CHARACTERS, name_value: "Ch_CullByDistance", f: far_characters },
     Rewritten { address_value: WINDOWS_MESSAGE, name_value: "TODrawMessageWindow", f: windows_message },
     Rewritten { address_value: WINDOWS_BATTLE, name_value: "TODrawBtlWindow", f: windows_battle },
     Rewritten { address_value: OBJECTS_VIEW, name_value: "rcbgSetClipMatrix", f: objects_view },
@@ -1034,3 +1067,25 @@ pub static TABLE_2D_LIST: &[Rewritten] = note_list! {
     0x1f66e8 "TODrawFont3d80Glyph" 4
     0x1f6bd8 "TODrawFont3d80SmallGlyph" 4
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn far_characters_stay_unless_tiny() {
+        let character = |clip: f32, hide: u8, size: f32| {
+            let mut ram = vec![0u8; 0x900];
+            ram[0x40 + 0x180..][..4].copy_from_slice(&clip.to_le_bytes());
+            ram[0x40 + 0x18c] = hide;
+            ram[0x40 + 0x524..][..4].copy_from_slice(&size.to_le_bytes());
+            let shown = stays_shown(&mut ram, 0x40);
+            (shown, ram[0x40 + 0x18c])
+        };
+        assert_eq!(character(300.0, 0x20, 500.0), (true, 0));
+        assert_eq!(character(300.0, 0x20, 30.0), (false, 0x20), "tiny");
+        assert_eq!(character(300.0, 0x21, 500.0), (false, 0x21), "also off the screen");
+        assert_eq!(character(0.0, 0x20, 500.0), (false, 0x20), "hidden on purpose");
+        assert!(!stays_shown(&mut [], 0x40));
+    }
+}

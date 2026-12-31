@@ -39,3 +39,16 @@ pub const F2: &str = "\u{e00e}";
 
 /// Unit of memory and file sizes.
 pub fn megabytes() -> &'static str { pick(["Mo", "MB", "MB", "MB", "MB"]) }
+
+/// The disc image stops before the end of the disc: sizes in bytes.
+pub fn disc_cut_short(have: u64, need: u64) -> String {
+    let gb = |b: u64| format!("{:.2}", b as f64 / 1e9);
+    let (have, need) = (gb(have), gb(need));
+    match language() {
+        Language::French => format!("Votre image disque est incomplète : {have} Go au lieu de {need} Go. Le jeu se figerait en route. Copiez de nouveau votre disque."),
+        Language::English => format!("Your disc image is incomplete: {have} GB instead of {need} GB. The game would freeze along the way. Please copy your disc again."),
+        Language::German => format!("Ihr Disc-Image ist unvollständig: {have} GB statt {need} GB. Das Spiel würde unterwegs hängen bleiben. Bitte kopieren Sie Ihre Disc erneut."),
+        Language::Italian => format!("La tua immagine del disco è incompleta: {have} GB invece di {need} GB. Il gioco si bloccherebbe. Copia di nuovo il tuo disco."),
+        Language::Spanish => format!("Tu imagen de disco está incompleta: {have} GB en lugar de {need} GB. El juego se bloquearía. Vuelve a copiar tu disco."),
+    }
+}

@@ -374,75 +374,27 @@ impl Clock {
     }
 }
 
-/// Rate requested "without limit": everything the graphics card can do in addition to the game's images.
+/// Rate requested "without limit": everything the graphics card can do, whatever the screen.
 pub const UNLIMITED: u32 = 1000;
 
-/// Chooses how many intermediate images to draw without ever slowing the game. We start from the game's images alone and go up
-/// one step per successful second; a step that is too heavy is abandoned after half a second, then retried less and less
-/// often. Nothing is timed on the graphics card: only what has really been shown counts.
-pub struct LevelStep { request_value: u32, /** Screen: no point going beyond. */ ceiling: u32, /** 0: game images alone. */ rank: usize, start_data: f64, last_data: f64, done_value: u32, skipped: u32,
-    /** Step too heavy, instant of the next attempt, waiting. */ refusal: Option<(usize, f64, f64)>,
-    /** The scene has just changed: until then, a lost image is the loading, not the card. */ calm: f64, /** When the step was reached. */ since: f64,
-    /** Last hiccup forgiven. */ forgiven: f64 }
+/// When the next image may be drawn. The rate requested is a maximum and nothing else: an image is only held back when it is ahead
+/// of it. A graphics card that cannot follow draws one image after the other, each showing the instant at which it is drawn; the
+/// missed ones are skipped, never caught up, and the rate is never lowered.
+#[derive(Default)]
+pub struct Pacer { next_data: f64 }
 
-const LEVEL_STEPS: [u32; 13] = [0, 30, 60, 90, 120, 144, 165, 200, 250, 330, 500, 700, UNLIMITED];
-/// Wait before retrying a step that is too heavy, in seconds: doubled at each failure.
-const WAIT: [f64; 2] = [1.0, 64.0];
-/// Seconds without judging the card after a change of scene; seconds a step must hold for its past failures to be forgotten.
-const CALM: f64 = 1.0;
-const HELD: f64 = 10.0;
-/// A step held for this long forgives one hiccup (the first picture of a spell), then judges again after a short pause: only a
-/// card that keeps falling behind loses the step. In seconds.
-const PROVEN: f64 = 3.0;
-const PAUSE: f64 = 0.3;
+impl Pacer {
+    /// Seconds to wait at instant `t` before drawing; 0: now.
+    pub fn wait(&self, t: f64) -> f64 { (self.next_data - t).max(0.0) }
 
-impl LevelStep {
-    pub fn new_value(ceiling: u32) -> LevelStep { LevelStep { request_value: 0, ceiling, rank: 0, start_data: 0.0, last_data: f64::MIN, done_value: 0, skipped: 0, refusal: None, calm: f64::MIN, since: 0.0, forgiven: f64::MIN } }
-
-    /// Another rate requested, or another place: the past failures no longer say anything.
-    pub fn request_value(&mut self, pace: u32, new_place: bool) {
-        if pace != self.request_value { (self.request_value, self.rank) = (pace, 0); } else if !new_place { return; }
-        (self.refusal, self.last_data) = (None, f64::MIN);
+    /// An image starts at instant `t`, at most `pace` per second.
+    pub fn start(&mut self, t: f64, pace: u32) {
+        let step = if pace >= UNLIMITED { 0.0 } else { 1.0 / pace.max(1) as f64 };
+        self.next_data = (self.next_data + step).clamp(t, t + step);
     }
 
-    fn pace_of(&self, rank: usize) -> u32 { LEVEL_STEPS[rank].min(self.request_value).min(self.ceiling) }
-
-    /// Images per second to aim at; 0: game images alone.
-    pub fn pace(&self) -> u32 { self.pace_of(self.rank) }
-
-    /// Scene without intermediate images: the current measurement is worth nothing.
-    pub fn interrupt(&mut self) { self.last_data = f64::MIN; }
-
-    /// An image has just been shown at instant `t`. `skipped`: game images lost since the start. True if the step changes.
-    pub fn shown_value(&mut self, t: f64, skipped: u32) -> bool {
-        // Scene without intermediate images (video, menu, loading): the measurement starts again.
-        if t - self.last_data > 0.3 { (self.start_data, self.done_value, self.skipped, self.calm) = (t, 0, skipped, t + CALM); }
-        self.last_data = t;
-        self.done_value += 1;
-        let duration = t - self.start_data;
-        if t < self.calm {
-            if skipped != self.skipped { (self.start_data, self.done_value, self.skipped) = (t, 1, skipped); }
-            return false;
-        }
-        let lost = skipped != self.skipped;
-        let slow = duration >= 0.5 && ((self.done_value - 1) as f64) < 0.9 * duration * self.pace() as f64;
-        if self.rank > 0 && (lost || slow) && t - self.since >= PROVEN && t - self.forgiven >= PROVEN {
-            (self.start_data, self.done_value, self.skipped, self.forgiven, self.calm) = (t, 1, skipped, t, t + PAUSE);
-            return false;
-        }
-        if self.rank > 0 && (lost || slow) {
-            let wait_value = self.refusal.filter(|r| r.0 == self.rank && t - self.since < HELD).map_or(WAIT[0], |r| (r.2 * 2.0).min(WAIT[1]));
-            self.refusal = Some((self.rank, t + wait_value, wait_value));
-            self.rank -= 1;
-        } else if lost || duration >= 1.0 {
-            let mount = !lost && self.rank + 1 < LEVEL_STEPS.len() && self.pace_of(self.rank + 1) > self.pace() && self.refusal.is_none_or(|r| self.rank + 1 < r.0 || t >= r.1);
-            (self.start_data, self.done_value, self.skipped) = (t, 1, skipped);
-            if !mount { return false; }
-            self.rank += 1;
-        } else { return false; }
-        (self.start_data, self.done_value, self.skipped, self.since) = (t, 1, skipped, t);
-        true
-    }
+    /// Nothing new to show at instant `t`: look again a little later rather than turn without end.
+    pub fn nothing(&mut self, t: f64) { self.next_data = self.next_data.max(t + 0.001); }
 }
 
 /// Instants of the intermediate images strictly between two game images, at `pace` images per second (tests).
@@ -464,74 +416,27 @@ mod tests {
         m
     }
 
-    /// Simulated graphics card: `cost` seconds per image, 25 game images per second. Returns (final steps, game images lost, images per second).
-    fn simulate(cost: f64, request_value: u32, ceiling: u32, duration: f64) -> (u32, u32, f64) {
-        let mut p = LevelStep::new_value(ceiling);
-        p.request_value(request_value, false);
-        let (mut t, mut game, mut lost_value, mut shown_item) = (0.0f64, 0.0f64, 0u32, 0u32);
-        while t < duration {
-            let step = match p.pace() { 0 => 0.04, c => 1.0 / c as f64 };
-            t = (t + cost).max((t / step).floor() * step + step);
-            // The game loses an image when the card is more than two images behind.
-            game += 0.04;
-            while game + 0.12 < t { game += 0.04; if cost > 0.04 { lost_value += 1; } }
-            game = game.min(t);
-            shown_item += 1;
-            p.shown_value(t, lost_value);
-        }
-        (p.pace(), lost_value, shown_item as f64 / duration)
+    /// Images per second of a card that takes `cost` seconds per image, over 20 seconds.
+    fn simulate(cost: f64, pace: u32) -> f64 {
+        let (mut p, mut t, mut shown) = (Pacer::default(), 0.0, 0);
+        while t < 20.0 { t += p.wait(t); p.start(t, pace); t += cost; shown += 1; }
+        shown as f64 / 20.0
     }
 
-    /// A place loads (images lost, nothing in between for half a second): the rate must not fall for seconds.
+    /// The rate is a maximum; below it, the card gives all it can.
     #[test]
-    fn level_step_after_a_loading() {
-        let mut p = LevelStep::new_value(60);
-        p.request_value(60, false);
-        let (mut t, mut lost, mut low) = (0.0, 0, 0.0);
-        while t < 60.0 {
-            let step = 1.0 / p.pace().max(25) as f64;
-            t += step;
-            if (t % 15.0) < step { t += 0.5; lost += 9; p.request_value(60, true); p.interrupt(); }
-            if (t % 15.0) > 0.9 && (t % 15.0) < 0.9 + step { lost += 1; }
-            p.shown_value(t, lost);
-            if t > 10.0 && p.pace() < 60 { low += step; }
+    fn pacer() {
+        for (cost, pace, expected) in [(0.001, 30, 30.0), (0.001, 60, 60.0), (0.001, 165, 165.0), (0.0172, 60, 58.1), (0.0165, 165, 60.6), (0.024, 60, 41.7), (0.045, 60, 22.2), (0.0005, UNLIMITED, 2000.0)] {
+            let fps = simulate(cost, pace);
+            assert!((fps - expected).abs() < 0.01 * expected + 0.1, "{cost} {pace}: {fps}");
         }
-        assert!(low < 0.1, "{low} s below the requested rate");
-        // One hiccup outside a loading (a spell appears): the rate stays.
-        t += 0.12;
-        lost += 2;
-        p.shown_value(t, lost);
-        assert_eq!(p.pace(), 60);
-        for _ in 0..240 { t += 1.0 / 60.0; p.shown_value(t, lost); assert_eq!(p.pace(), 60); }
-        // The card really falls behind: the step goes within a second, then comes back once it can.
-        let late = t;
-        while p.pace() == 60 { t += 1.0 / 40.0; p.shown_value(t, lost); }
-        assert!(t - late < 1.5, "{} s", t - late);
-        let hiccup = t;
-        while p.pace() < 60 { t += 1.0 / p.pace().max(25) as f64; p.shown_value(t, lost); }
-        assert!(t - hiccup < 2.5, "{} s", t - hiccup);
-    }
-
-    #[test]
-    fn level_steps() {
-        // Fast card: the requested rate; console screen: its ceiling; average card: 30; card just fast enough for the game: 25, without loss.
-        assert_eq!(simulate(0.001, 60, 1000, 20.0).0, 60);
-        assert_eq!(simulate(0.001, 144, 1000, 20.0).0, 144);
-        assert_eq!(simulate(0.002, UNLIMITED, 60, 20.0).0, 60);
-        assert!(simulate(0.0025, UNLIMITED, 1000, 20.0).2 > 200.0);
-        let (_, _, fps) = simulate(0.024, 60, 60, 60.0);
-        assert!((29.0..42.0).contains(&fps), "{fps}");
-        let (_, lost_value, fps) = simulate(0.038, 60, 60, 60.0);
-        assert!(lost_value == 0 && fps > 24.5, "{lost_value} {fps}");
-        // A refused step is retried less and less often; a new place resets everything.
-        let mut p = LevelStep::new_value(60);
-        p.request_value(60, false);
-        let (mut t, mut trials) = (0.0, 0);
-        while t < 100.0 { t += 0.04; trials += (p.shown_value(t, 0) && p.pace() == 30) as u32; }
-        assert!(p.pace() <= 30 && (5..=8).contains(&trials), "{trials}"); // after 1, 2, 4... 64 s
-        assert!(p.refusal.is_some_and(|r| r.2 == WAIT[1]));
-        p.request_value(60, true);
-        assert!(p.refusal.is_none());
+        // Held up for a second: nothing is caught up.
+        let mut p = Pacer::default();
+        p.start(1.0, 60);
+        p.start(2.0, 60);
+        assert_eq!(p.wait(2.0), 0.0);
+        p.start(2.001, 60);
+        assert!(p.wait(2.001) > 0.015);
     }
 
     fn pres(a: &Mat4, b: &Mat4) { for i in 0..4 { for j in 0..4 { assert!((a[i][j] - b[i][j]).abs() < 1e-3, "{a:?}\n{b:?}"); } } }

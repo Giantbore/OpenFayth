@@ -37,9 +37,9 @@ impl Plane {
         std::array::from_fn(|k| (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty)
     }
 
-    /// Fills the lines on all the processor cores.
+    /// Fills the lines on half of the processor cores: the game is running meanwhile.
     fn fill(&mut self, line: impl Fn(usize, &mut [Pixel]) + Sync) {
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 8);
         let (width, block) = (self.width, self.height.div_ceil(cores).max(1));
         std::thread::scope(|s| for (k, lines) in self.pixels.chunks_mut(block * width).enumerate() {
             let line = &line;

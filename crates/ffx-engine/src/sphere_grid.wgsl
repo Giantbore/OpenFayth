@@ -2,7 +2,7 @@
 struct View {
     clip: mat4x4<f32>,               // grid -> clipping space
     screen: vec4<f32>,                // game width, height, grid scroll
-    palette: array<vec4<f32>, 5>,    // visited links: edge, core, glow, accent
+    palette: array<vec4<f32>, 5>,    // visited links: edge, core, glow, accent; then the link being travelled (rank, part covered)
     traversed_v: array<vec4<u32>, 8>,  // one bit per link, for the displayed character
 };
 @group(0) @binding(0) var<uniform> view: View;
@@ -57,15 +57,19 @@ struct Output {
     s.position = p;
     var c = vec3<f32>(9.0 / 255.0);
     if (rank < 2u) { c = vec3<f32>(19.0 / 255.0); } else if (rank < 4u) { c = vec3<f32>(24.0 / 255.0); }
+    var strength = 1.0;
     if (traversed) {
         var i = 3u;
         if (rank < 2u) { i = 0u; } else if (rank < 4u) { i = 1u; } else if (rank < 6u) { i = 2u; }
-        c = view.palette[i].rgb;
+        // First journey on this link: from its resting colour to the character's; the glow comes from nothing.
+        var part = 1.0;
+        if (f32(link) == view.palette[4].x) { part = view.palette[4].y; }
+        if (i == 2u) { strength = part; c = view.palette[i].rgb; } else { c = mix(c, view.palette[i].rgb, part); }
     } else if (rank == 4u || rank == 5u) {
         s.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     // fragment_aplat doubles the colour and the alpha: they are given in "128 = 1" units.
-    s.color = vec4<f32>(c * (128.0 / 255.0), 0.51);
+    s.color = vec4<f32>(c * (128.0 / 255.0), 0.51 * strength);
     s.tint = vec4<f32>(1.0, 1.0, 1.0, 0.51);
     return s;
 }

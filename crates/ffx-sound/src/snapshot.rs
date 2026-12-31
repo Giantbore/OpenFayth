@@ -28,6 +28,11 @@ impl Driver {
         let mut r = Reader::new(&d[8..]);
         self.read_value(&mut r);
         self.spu.reverb_resume(&self.presets_reverb, self.mode_reverb);
-        !r.ko && r.rest() == 0
+        let whole = !r.ko && r.rest() == 0;
+        // States recorded before 1.3.7 may hold a music left behind by a jump: it silenced all the following ones.
+        if whole && !self.jump_request {
+            self.release_jump();
+        }
+        whole
     }
 }

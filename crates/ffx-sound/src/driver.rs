@@ -525,9 +525,7 @@ impl Driver {
             self.execute(t);
         }
         self.tasks.clear();
-        if std::mem::take(&mut self.jump_request) {
-            self.skip_measurements();
-        }
+        self.finish_jump();
         self.status_send();
     }
 
