@@ -99,6 +99,7 @@ pub struct Sprite {
     /// Writes the depth (module meshes).
     pub write_z: bool,
     /// Identity of an image from one game frame to the next (original particle), 0 = none. Used for intermediate images (`smooth_value`).
+    /// Face of a mesh: `FACE`, then the particle and the rank of the face in the mesh.
     pub ident: u64,
     pub mist: Mist,
 }
@@ -130,9 +131,24 @@ pub(crate) fn scramble(r: &Ram, sprites: &mut [Sprite], fog: bool, fade_value: b
     }
 }
 
-/// Gives the identity `source` to the draws that do not yet have a finer one.
-pub fn identify(sprites: &mut [Sprite], source: u64) {
-    for s in sprites { if s.ident == 0 { s.ident = source; } }
+/// Bit of the identity of a mesh face, and number of bits of its rank. The faces outside the view are left out of the list: only
+/// their rank tells which is which from one image to the next.
+pub(crate) const FACE: u64 = 1 << 63;
+pub(crate) const FACE_BITS: u32 = 13;
+
+/// Gives the identity `source` (property, emitter, address of the particle) to the draws that do not yet have a finer one;
+/// a mesh face keeps its rank as well.
+pub fn identify(sprites: &mut [Sprite], source: u64) { identify_call(sprites, source, [0, 1]) }
+
+/// Same for a mesh drawn several times in the image: `[rank, number]` of the drawing among them.
+pub(crate) fn identify_call(sprites: &mut [Sprite], source: u64, call: [u32; 2]) {
+    // Spread over the bits that the rank of the face leaves free.
+    let spread = |v: u64| v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mixed = spread(source ^ spread((call[0] as u64) << 32 | call[1] as u64).rotate_left(29));
+    let mesh = FACE | (mixed ^ mixed >> 32) << FACE_BITS;
+    for s in sprites {
+        if s.ident == 0 { s.ident = source; } else if s.ident >> FACE_BITS == FACE >> FACE_BITS { s.ident |= mesh; }
+    }
 }
 
 /// Texture = image already drawn (refraction), declared 512x512 like the game's copy; see `Effects::copy_screen`.
@@ -167,7 +183,10 @@ pub struct Last { object: u32, delete_value: bool, sprites: Vec<Sprite>, ranks_v
 /// Game side: shape (`op_shape_draw`) or mesh (`op1_md_draw`) that a map particle has just drawn through one of
 /// the functions that `read_object` does not re-read (see `sorts::map_drawing`).
 pub fn direct_drawing(ram: &[u8], call: crate::spells::CallSpell) -> Last {
-    let (sprites, ranks_value) = crate::spells::read_ranks(ram, &[call], &mut Vec::new());
+    let (mut sprites, ranks_value) = crate::spells::read_ranks(ram, &[call], &mut Vec::new());
+    // Meshes of the scenery (sea): an opacity beyond 1 covers what is behind, it does not take it away as in the spells. Otherwise
+    // the sea turns black near the camera, where pictures of the original show it navy blue.
+    for s in sprites.iter_mut().filter(|s| s.ident & FACE != 0 && s.blend_value == 0x44) { for c in &mut s.colors { c[3] = c[3].min(128); } }
     Last { object: 0, delete_value: true, sprites, ranks_value }
 }
 
@@ -330,7 +349,7 @@ fn read_object(r: &Ram, pdt: u32, e: u32, object: u32, mul: [u32; 4], output: &m
                     let skin_value = Skin { blend_value: if force { 0x44 } else { 0xff }, tint: c, scroll: [0.0; 2], anime: None, points: 0, without_dos, double: None, matrix_z, slice_value };
                     let matrix = r.matrix(object + OBJ_MATRIX);
                     let before_value = output.len();
-                    packet_model(r, r, &matrix, mesh, &skin_value, e as u16, output);
+                    packet_faces(r, r, &matrix, mesh, &skin_value, e as u16, output);
                     if !slice_value { scramble(r, &mut output[before_value..], r.u8(key_value + 9) != 0, r.u8(key_value + 11) != 0, true); }
                     // Flags 4 (immediate) or 0x2000 (view matrix): outside the sort table.
                     range_faces(Sorting::choose(options & 6 != 0 || r.u8(key_value + 10) != 0, options & 1 != 0, skin_value.matrix_z.as_ref().unwrap_or(&matrix)), ordinary && r.u32(mesh) & 1 == 0, output, ranks_value);
@@ -353,7 +372,7 @@ fn read_object(r: &Ram, pdt: u32, e: u32, object: u32, mul: [u32; 4], output: &m
                 let skin_value = Skin { blend_value, tint: c, scroll: [r.f32(scroll + u), r.f32(scroll + v)], anime, points: 0, without_dos, double: None, matrix_z: None, slice_value };
                 let matrix = r.matrix(object + OBJ_MATRIX);
                 let before_value = output.len();
-                packet_model(r, r, &matrix, mesh, &skin_value, e as u16, output);
+                packet_faces(r, r, &matrix, mesh, &skin_value, e as u16, output);
                 if !slice_value { scramble(r, &mut output[before_value..], r.u8(key_value + if sea { 86 } else { 35 }) != 0, !sea && r.u8(key_value + 36) != 0, true); }
                 range_faces(Sorting::choose(sea || r.u8(key_value + 34) & 2 != 0 || slice_value, r.u8(key_value + 34) & 1 != 0, &matrix), write_z, output, ranks_value);
             }
@@ -866,6 +885,13 @@ fn bounds_drawing(zone: &Ram) -> [[f32; 4]; 3] {
 /// UV scrolling in texels. `skin_value.blend_value` = 0xff: that of the model.
 /// `zone`: memory where the drawing area is read, when `r` is only a copy of a mesh.
 pub(crate) fn packet_model(r: &Ram, zone: &Ram, m: &M4, mesh: u32, skin_value: &Skin, emitter_value: u16, output: &mut Vec<Sprite>) {
+    let start_data = output.len();
+    packet_faces(r, zone, m, mesh, skin_value, emitter_value, output);
+    for s in &mut output[start_data..] { s.ident = 0; }
+}
+
+/// Same, each face carrying its rank for `identify`.
+pub(crate) fn packet_faces(r: &Ram, zone: &Ram, m: &M4, mesh: u32, skin_value: &Skin, emitter_value: u16, output: &mut Vec<Sprite>) {
     let total = r.s16(mesh + 16).clamp(0, 4096);
     let vertices = if skin_value.points != 0 { skin_value.points } else { mesh.wrapping_add(r.u32(mesh + 8)) };
     let blend_value = if skin_value.blend_value == 0xff { r.u8(mesh + 22) } else { skin_value.blend_value };
@@ -896,7 +922,7 @@ pub(crate) fn packet_model(r: &Ram, zone: &Ram, m: &M4, mesh: u32, skin_value: &
             if skin_value.matrix_z.is_some() || matches!(skin_value.double, Some(Some(_))) { clamp_front(&mut corners); }
             let uv = if !texture { [[0.5; 2]; 4] } else { std::array::from_fn(|i| std::array::from_fn(|k| r.s16(face + uv_start + 4 * vertex_value(i) + 2 * k as u32) as f32 / 4096.0 + slide[k])) };
             let colors = std::array::from_fn(|i| module_vertex(r, face + 4 * vertex_value(i), skin_value.tint));
-            output.push(Sprite { corners, uv, colors, repeat: true, tex0, anime: skin_value.anime, blend_value, emitter_value, without_z: false, write_z: false, ident: 0, mist: Default::default() });
+            output.push(Sprite { corners, uv, colors, repeat: true, tex0, anime: skin_value.anime, blend_value, emitter_value, without_z: false, write_z: false, ident: FACE | (facts as u64 + q as u64), mist: Default::default() });
         }
         facts += n;
         group += 16 + bytes_value * n as u32;
@@ -946,7 +972,7 @@ fn fold_back(screen: &M4, start_data: usize, output: &mut Vec<Sprite>) {
             for k in 2..poly.len() {
                 let corners = [poly[0], poly[k - 1], poly[k], poly[k]];
                 fallbacks.push(Sprite { corners: corners.map(|v| std::array::from_fn(|j| v[j])), uv: corners.map(|v| [v[4], v[5]]),
-                    colors: corners.map(|v| std::array::from_fn(|j| v[6 + j].round() as _)), ..s });
+                    colors: corners.map(|v| std::array::from_fn(|j| v[6 + j].round() as _)), ident: 0, ..s });
             }
         }
         if outside_value { output.remove(i); additions.extend(fallbacks); } else { i += 1; }
@@ -1335,6 +1361,144 @@ fn cover(i: &Instance, size_value: [f32; 2]) -> [f32; 2] {
     [seen / 4.0, area(i.uv) * size_value[0] * size_value[1] * (seen / whole).min(1.0)]
 }
 
+/// Share of the screen under which a sharp sprite is too small for its softening to be seen.
+const SPECK: f32 = 0.0005;
+
+/// All four corners in front of the camera and beyond the same edge.
+fn off_screen(c: &[Homogeneous; 4]) -> bool {
+    c.iter().all(|p| p[3] > 0.0) && (0..2).any(|k| c.iter().all(|p| p[k] > p[3]) || c.iter().all(|p| p[k] < -p[3]))
+}
+
+/// Screens that a batch must cover to be worth moving aside: under it, it stays at full size.
+const LARGE: f32 = 0.02;
+/// Screens of full-size batches that may be drawn after layers which should have veiled them a little.
+const VEILED_MAX: f32 = 0.5;
+
+/// What the sprites of a batch that can touch the screen ask of a picture aside.
+#[derive(Clone, Copy, Debug)]
+struct Layer {
+    visible: bool,
+    additive: bool,
+    /// An image of the disc, all in front of the camera, no depth written: it can be drawn later than its turn.
+    plain: bool,
+    /// `plain`, in a mode that the picture aside can hold.
+    holds: bool,
+    screens: f32,
+    texels: f32,
+    /// Screens per texel of the sharpest sprite larger than a speck.
+    finest: f32,
+}
+
+/// `size_of`: texels of an image of the disc; `None` for one made on the GPU.
+fn measure(l: &Batch, instances: &[Instance], size_of: impl Fn(u64) -> Option<[f32; 2]>) -> Layer {
+    let size_value = size_of(l.key_value);
+    let mut r = Layer { visible: false, additive: l.mode == 0, plain: !l.write_z && size_value.is_some(), holds: false, screens: 0.0, texels: 0.0, finest: f32::INFINITY };
+    for i in &instances[l.instances.start as usize..l.instances.end as usize] {
+        if off_screen(&i.corners) { continue; }
+        r.visible = true;
+        // Behind the camera: the cover is unknown.
+        if i.corners.iter().any(|c| c[3] <= 0.0) { r.plain = false; continue; }
+        let [screens, texels] = cover(i, size_value.unwrap_or_default());
+        r.screens += screens;
+        r.texels += texels;
+        if screens > SPECK { r.finest = r.finest.min(screens / texels); }
+    }
+    r.holds = r.plain && small_blend(l.mode).is_some();
+    r
+}
+
+/// Where a batch is drawn when the large layers go aside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    /// Off screen.
+    Nowhere,
+    /// At full size in the scene, before the picture aside is composed with it.
+    Before,
+    Small,
+    /// At full size, right after the composition.
+    After,
+}
+
+/// Fills `sides` for a picture of `pixels` pixels; false: everything at full size in the game's order.
+fn split(layers: &[Layer], pixels: f32, sides: &mut Vec<Side>) -> bool {
+    sides.clear();
+    let seen = || layers.iter().filter(|l| l.visible);
+    // Additions commute and are bounded together: all aside, judged on their total.
+    let additions = seen().all(|l| l.additive && l.holds);
+    // Each blurred enough at this size, so that a sharp one does not hide among large blurred ones.
+    let large = |l: &Layer| l.visible && l.holds && (additions || l.screens >= LARGE && l.finest * pixels >= 4.0);
+    let (Some(first), Some(last)) = (layers.iter().position(large), layers.iter().rposition(large)) else { return false };
+    let (mut screens, mut texels, mut veiled) = (0.0, 0.0, 0.0);
+    for (n, l) in layers.iter().enumerate() {
+        sides.push(if !l.visible { Side::Nowhere } else if large(l) {
+            screens += l.screens;
+            texels += l.texels;
+            Side::Small
+        } else if n < first {
+            Side::Before
+        } else {
+            // Inside the range, it ends up over layers that came after it.
+            if n < last {
+                if !l.plain { return false; }
+                veiled += l.screens;
+            }
+            Side::After
+        });
+    }
+    veiled <= VEILED_MAX && screens > HEAVY && screens * pixels > 4.0 * texels
+}
+
+/// Modes that a picture aside can hold, as colour C and share T of the scene still seen (in alpha), to give scene x T + C:
+/// shader and blend. The others have no such form.
+fn small_blend(mode: usize) -> Option<(&'static str, wgpu::BlendState)> {
+    use wgpu::{BlendComponent as B, BlendFactor as F, BlendOperation as O};
+    let (input, src, dst, src_t, dst_t) = match mode {
+        0 => ("additive", F::One, F::One, F::Zero, F::One),
+        1 => ("alpha", F::SrcAlpha, F::OneMinusSrcAlpha, F::Zero, F::OneMinusSrcAlpha),
+        DARKENED => ("alpha", F::Zero, F::OneMinusSrcAlpha, F::Zero, F::OneMinusSrcAlpha),
+        _ => return None,
+    };
+    Some((input, wgpu::BlendState { color: B { src_factor: src, dst_factor: dst, operation: O::Add }, alpha: B { src_factor: src_t, dst_factor: dst_t, operation: O::Add } }))
+}
+
+/// Pipelines of the picture aside: [with, without depth test], then the modes of `small_blend` in the order 0, 1, `DARKENED`.
+pub(crate) struct SmallTubes([[wgpu::RenderPipeline; 3]; 2]);
+
+impl SmallTubes {
+    pub(crate) fn new_item(m: &Engine) -> SmallTubes {
+        let code = m.device.create_shader_module(wgpu::include_wgsl!("effects.wgsl"));
+        let plan = tube_plan(m);
+        SmallTubes([wgpu::CompareFunction::GreaterEqual, wgpu::CompareFunction::Always].map(|test| [0, 1, DARKENED].map(|mode| {
+            let (input, blend) = small_blend(mode).unwrap();
+            tube(m, &code, &plan, input, test, false, blend)
+        })))
+    }
+}
+
+fn tube_plan(m: &Engine) -> wgpu::PipelineLayout {
+    m.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&m.plan_view, &m.plan_image], push_constant_ranges: &[] })
+}
+
+fn tube(m: &Engine, code: &wgpu::ShaderModule, plan: &wgpu::PipelineLayout, input: &str, test: wgpu::CompareFunction, write_value: bool, blend: wgpu::BlendState) -> wgpu::RenderPipeline {
+    let constants_value = HashMap::from([("WRITE".to_string(), write_value as u8 as f64)]);
+    m.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None, layout: Some(plan),
+        vertex: wgpu::VertexState { module: code, entry_point: Some("vertex_v"), compilation_options: Default::default(), buffers: &[wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                6 => Unorm8x4, 7 => Unorm8x4, 8 => Unorm8x4, 9 => Unorm8x4, 10 => Unorm8x4, 11 => Unorm8x4] }] },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        // Tested against the scenery and the characters; only the module meshes write the depth.
+        depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: write_value,
+            depth_compare: test, stencil: Default::default(), bias: Default::default() }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState { module: code, entry_point: Some(input),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants_value, ..Default::default() },
+            targets: &[Some(wgpu::ColorTargetState { format: FORMAT, write_mask: wgpu::ColorWrites::ALL, blend: Some(blend) })] }),
+        multiview: None, cache: None,
+    })
+}
+
 /// An instanced draw: consecutive instances of the same texture and the same blend.
 struct Batch {
     key_value: u64,
@@ -1416,8 +1580,10 @@ pub struct Effects {
     resumes: Vec<usize>,
     /// Instances of the image, memory reused from one image to the next.
     instances: Vec<Instance>,
-    /// Screens covered by the layers of the image, and texels they show; `None`: they cannot be drawn aside.
-    cover: Option<[f32; 2]>,
+    /// One per batch; empty: nothing of this image can be drawn aside.
+    layers: Vec<Layer>,
+    /// Decision of `heavy` for this image, read by the draws before, aside and after.
+    sides: Vec<Side>,
 }
 
 /// Tests (`FFX_MISSING_ENGINE`): each effect texture not found, at the 1st, 100th and 1000th draw.
@@ -1440,33 +1606,17 @@ fn missing_reading(s: &Sprite, t: &Textures) {
 impl Effects {
     pub fn new_value(m: &Engine) -> Effects {
         let code = m.device.create_shader_module(wgpu::include_wgsl!("effects.wgsl"));
-        let plan = m.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&m.plan_view, &m.plan_image], push_constant_ranges: &[] });
+        let plan = tube_plan(m);
         use wgpu::{BlendComponent as B, BlendFactor as F, BlendOperation as O};
         let tubes = [(wgpu::CompareFunction::GreaterEqual, false), (wgpu::CompareFunction::Always, false), (wgpu::CompareFunction::GreaterEqual, true), (wgpu::CompareFunction::Always, true)].map(|(test, write_value)| [("additive", F::One, F::One, O::Add), ("alpha", F::SrcAlpha, F::OneMinusSrcAlpha, O::Add), ("additive", F::One, F::One, O::ReverseSubtract),
             ("strong_background", F::Zero, F::Src, O::Add), ("strong_removal", F::One, F::One, O::Subtract), ("strong_addition", F::One, F::One, O::Add), ("additive", F::One, F::Zero, O::Add), ("refraction", F::SrcAlpha, F::OneMinusSrcAlpha, O::Add), ("screen_add", F::One, F::One, O::Add), ("screen_add", F::One, F::One, O::ReverseSubtract), ("screen_add", F::One, F::Zero, O::Add),
             ("gap_removal", F::One, F::One, O::ReverseSubtract), ("gap_gain", F::Dst, F::One, O::Add), ("alpha", F::Zero, F::OneMinusSrcAlpha, O::Add)].map(|(input, src, dst, op)| {
-            let constants_value = HashMap::from([("WRITE".to_string(), write_value as u8 as f64)]);
-            m.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None, layout: Some(&plan),
-                vertex: wgpu::VertexState { module: &code, entry_point: Some("vertex_v"), compilation_options: Default::default(), buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-                        6 => Unorm8x4, 7 => Unorm8x4, 8 => Unorm8x4, 9 => Unorm8x4, 10 => Unorm8x4, 11 => Unorm8x4] }] },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-                // Tested against the scenery and the characters; only the module meshes write the depth.
-                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: write_value,
-                    depth_compare: test, stencil: Default::default(), bias: Default::default() }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState { module: &code, entry_point: Some(input),
-                    compilation_options: wgpu::PipelineCompilationOptions { constants: &constants_value, ..Default::default() },
-                    targets: &[Some(wgpu::ColorTargetState { format: FORMAT, write_mask: wgpu::ColorWrites::ALL,
-                        blend: Some(wgpu::BlendState { color: B { src_factor: src, dst_factor: dst, operation: op }, alpha: B { src_factor: F::Zero, dst_factor: F::One, operation: O::Add } }) })] }),
-                multiview: None, cache: None,
-            })
+            // The alpha of the scene is kept.
+            tube(m, &code, &plan, input, test, write_value, wgpu::BlendState { color: B { src_factor: src, dst_factor: dst, operation: op }, alpha: B { src_factor: F::Zero, dst_factor: F::One, operation: O::Add } })
         }));
         let buffer_value = m.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (INSTANCES_MAX * std::mem::size_of::<Instance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Effects { pack: Default::default(), tubes, screen: None, buffer_value, images: HashMap::new(), views: HashMap::new(), batches: Vec::new(), resumes: Vec::new(), instances: Vec::new(), cover: None }
+        Effects { pack: Default::default(), tubes, screen: None, buffer_value, images: HashMap::new(), views: HashMap::new(), batches: Vec::new(), resumes: Vec::new(), instances: Vec::new(), layers: Vec::new(), sides: Vec::new() }
     }
 
     /// A draw without surface with each tube: some drivers only finish a shader at its first draw, which would
@@ -1521,9 +1671,10 @@ impl Effects {
         }
     }
 
-    /// Worth drawing in a picture half as large: several screens of layers, all blurred enough at this size to lose nothing.
-    pub fn heavy(&self, size_value: [u32; 2]) -> bool {
-        self.cover.is_some_and(|[screens, texels]| screens > HEAVY && screens * (size_value[0] * size_value[1]) as f32 > 4.0 * texels)
+    /// Worth drawing the large layers in a picture half as large: several screens of them, blurred enough at this size to lose
+    /// nothing. Decides the side of each batch: `draw_before`, `draw_small` and `draw_after` follow it.
+    pub fn heavy(&mut self, size_value: [u32; 2]) -> bool {
+        split(&self.layers, (size_value[0] * size_value[1]) as f32, &mut self.sides)
     }
 
     /// Copies the image already drawn (on the GPU) for the refraction.
@@ -1642,19 +1793,13 @@ impl Effects {
         }
         self.resumes = choose_resumes(std::mem::take(&mut self.resumes));
         m.file.write_buffer(&self.buffer_value, 0, bytes_value(&data_value));
-        // Only additions can be summed aside. A pack's images are finer than the disc's: not reduced.
-        let aside = pack.is_none() && data_value.len() <= 1000 && self.batches.iter().all(|l| l.mode == 0 && !l.write_z);
-        self.cover = aside.then(|| {
-            let mut total = [0.0f32; 2];
-            for l in &self.batches {
-                let Some(Some((_, size_value))) = self.images.get(&l.key_value) else { continue };
-                for i in &data_value[l.instances.start as usize..l.instances.end as usize] {
-                    let c = cover(i, *size_value);
-                    total = [total[0] + c[0], total[1] + c[1]];
-                }
-            }
-            total
-        });
+        self.layers.clear();
+        self.sides.clear();
+        // A pack's images are finer than the disc's: not reduced.
+        if pack.is_none() && data_value.len() <= 1000 {
+            let size_of = |k| if self.views.contains_key(&k) { None } else { self.images.get(&k)?.as_ref().map(|i| i.1) };
+            self.layers.extend(self.batches.iter().map(|l| measure(l, &data_value, size_of)));
+        }
         self.instances = data_value;
         ignores
     }
@@ -1675,6 +1820,38 @@ impl Effects {
     /// Piece `n` only (see `pieces`).
     pub fn draw_piece(&self, m: &Engine, p: &mut wgpu::RenderPass, n: usize) -> usize {
         self.draw_batches(m, p, self.bounds(n))
+    }
+
+    /// The large layers, into the picture aside.
+    pub(crate) fn draw_small(&self, m: &Engine, p: &mut wgpu::RenderPass, tubes: &SmallTubes) {
+        p.set_bind_group(0, &m.link_view, &[]);
+        p.set_vertex_buffer(0, self.buffer_value.slice(..));
+        for (l, _) in self.batches.iter().zip(&self.sides).filter(|(_, side)| **side == Side::Small) {
+            let k = match l.mode { 0 => 0, 1 => 1, DARKENED => 2, _ => continue };
+            let Some(Some((image, _))) = self.images.get(&l.key_value) else { continue };
+            p.set_bind_group(1, &image[if l.repeat { 0 } else { 3 }], &[]);
+            p.set_pipeline(&tubes.0[l.without_z as usize][k]);
+            p.draw(0..4, l.instances.clone());
+        }
+    }
+
+    /// `prime` for the tubes of the picture aside.
+    pub(crate) fn prime_small(&self, m: &Engine, p: &mut wgpu::RenderPass, tubes: &SmallTubes) {
+        let image = m.send_image(&Image { width_value: 1, height_value: 1, rgba: vec![0; 4], key_value: Default::default(), name_value: None });
+        p.set_bind_group(0, &m.link_view, &[]);
+        p.set_bind_group(1, &image[0], &[]);
+        p.set_vertex_buffer(0, self.buffer_value.slice(..));
+        for tube in tubes.0.iter().flatten() { p.set_pipeline(tube); p.draw(0..4, 0..1); }
+    }
+
+    /// When `heavy`: the full-size batches that precede the picture aside, to draw where `draw_value` would be.
+    pub fn draw_before(&self, m: &Engine, p: &mut wgpu::RenderPass) { self.draw_side(m, p, Side::Before) }
+
+    /// When `heavy`: the other full-size batches, to draw right after the composition.
+    pub fn draw_after(&self, m: &Engine, p: &mut wgpu::RenderPass) { self.draw_side(m, p, Side::After) }
+
+    fn draw_side(&self, m: &Engine, p: &mut wgpu::RenderPass, wanted: Side) {
+        for (n, _) in self.sides.iter().enumerate().filter(|(_, side)| **side == wanted) { self.draw_batches(m, p, n..n + 1); }
     }
 
     fn draw_batches(&self, m: &Engine, p: &mut wgpu::RenderPass, batches: std::ops::Range<usize>) -> usize {
@@ -1933,5 +2110,115 @@ mod trials_rejection {
         assert!(outside_view(&view_value, [0.0, 0.0, -20.0, 1.0], 1000.0, 10.0, 10.0)); // behind
         assert!(outside_view(&view_value, [0.0, 0.0, 100.0, 1.0], 50.0, 10.0, 10.0)); // too far
         assert!(!outside_view(&view_value, [0.0, 0.0, 100.0, 1.0], -1.0, 10.0, 10.0)); // no limit
+    }
+}
+
+#[cfg(test)]
+mod trials_aside {
+    use super::*;
+
+    /// Square of half-side `half` around (x, 0), showing `texels` x `texels` of a 64 x 64 image.
+    fn square(x: f32, half: f32, texels: f32) -> Instance {
+        let t = texels / 64.0;
+        Instance { corners: [[x - half, half, 0.0, 1.0], [x + half, half, 0.0, 1.0], [x - half, -half, 0.0, 1.0], [x + half, -half, 0.0, 1.0]],
+            uv: [[0.0, 0.0], [t, 0.0], [0.0, t], [t, t]], colors: [[128; 4]; 4], mist: [[0; 4]; 2] }
+    }
+
+    fn batch(mode: usize, n: u32) -> Batch { Batch { key_value: 1, mode, repeat: false, without_z: false, write_z: false, instances: n..n + 1 } }
+
+    const PIXELS: f32 = 1920.0 * 1080.0;
+
+    /// One batch per sprite; `None`: the picture stays at full size.
+    fn sides(sprites: &[(usize, Instance)]) -> Option<Vec<Side>> {
+        let instances: Vec<Instance> = sprites.iter().map(|l| Instance { ..l.1 }).collect();
+        let layers: Vec<Layer> = sprites.iter().enumerate().map(|(n, l)| measure(&batch(l.0, n as u32), &instances, |_| Some([64.0; 2]))).collect();
+        let mut r = Vec::new();
+        split(&layers, PIXELS, &mut r).then_some(r)
+    }
+
+    /// A screen of blurred fog, a speck of dust, a sharp glint.
+    fn fog() -> (usize, Instance) { (1, square(0.0, 1.0, 8.0)) }
+    fn dust() -> (usize, Instance) { (STRONG, square(0.0, 0.005, 16.0)) }
+    fn glint() -> (usize, Instance) { (0, square(0.0, 0.035, 64.0)) }
+
+    #[test]
+    fn beyond_one_edge_only() {
+        assert!(off_screen(&square(3.0, 1.0, 1.0).corners));
+        assert!(off_screen(&square(-3.0, 1.0, 1.0).corners));
+        assert!(!off_screen(&square(1.5, 1.0, 1.0).corners));
+        // Larger than the screen: every corner outside, but not beyond the same edge.
+        assert!(!off_screen(&square(0.0, 4.0, 1.0).corners));
+        let mut behind = square(3.0, 1.0, 1.0);
+        behind.corners[0][3] = -1.0;
+        assert!(!off_screen(&behind.corners));
+    }
+
+    #[test]
+    fn specks_kept_at_full_size_around_the_fog() {
+        use Side::{After, Before, Nowhere, Small};
+        let off = (STRONG, square(5.0, 1.0, 8.0));
+        let got = sides(&[dust(), glint(), fog(), dust(), off, fog(), glint(), fog(), dust()]).unwrap();
+        assert_eq!(got, [Before, Before, Small, After, Nowhere, Small, After, Small, After]);
+    }
+
+    #[test]
+    fn too_much_to_veil_is_refused() {
+        let strong = |half| (STRONG, square(0.0, half, 8.0));
+        assert!(sides(&[fog(), strong(0.6), fog(), fog()]).is_some());
+        assert!(sides(&[fog(), strong(0.6), strong(0.6), fog(), fog()]).is_none());
+        // Before or after the range, the order holds.
+        assert!(sides(&[strong(1.0), fog(), fog(), fog(), strong(1.0)]).is_some());
+    }
+
+    #[test]
+    fn speck_that_cannot_wait_is_refused() {
+        let mut behind = dust();
+        behind.1.corners[2][3] = 0.0;
+        assert!(sides(&[fog(), behind, fog(), fog()]).is_none());
+        // An image made on the GPU.
+        let instances = [fog().1, dust().1, fog().1, fog().1];
+        let layers: Vec<Layer> = [1, STRONG, 1, 1].iter().enumerate().map(|(n, &mode)| {
+            measure(&batch(mode, n as u32), &instances, |_| (n != 1).then_some([64.0; 2]))
+        }).collect();
+        assert!(!split(&layers, PIXELS, &mut Vec::new()));
+    }
+
+    #[test]
+    fn sharp_batch_stays_at_full_size() {
+        // A twentieth of the screen wide, more than one texel for 4 pixels at 1080p.
+        let sharp = (1, square(0.0, 0.2, 64.0 * 8.0));
+        assert_eq!(sides(&[fog(), fog(), fog(), sharp]).unwrap()[3], Side::After);
+        assert!(sides(&[(1, square(0.0, 1.0, 1024.0)), (1, square(0.0, 1.0, 1024.0)), (1, square(0.0, 1.0, 1024.0))]).is_none());
+    }
+
+    #[test]
+    fn additions_all_aside() {
+        let spray = || (0, square(0.0, 1.0, 8.0));
+        assert_eq!(sides(&[glint(), spray(), glint(), spray(), spray()]).unwrap(), [Side::Small; 5]);
+        assert!(sides(&[spray()]).is_none());
+    }
+
+    /// One channel after a blend, the source being (c, a) on (below, t).
+    fn blend(b: wgpu::BlendState, (c, a): (f32, f32), (below, t): (f32, f32)) -> (f32, f32) {
+        let factor = |f| match f {
+            wgpu::BlendFactor::Zero => 0.0, wgpu::BlendFactor::One => 1.0, wgpu::BlendFactor::SrcAlpha => a,
+            wgpu::BlendFactor::OneMinusSrcAlpha => 1.0 - a, other => panic!("{other:?}"),
+        };
+        (c * factor(b.color.src_factor) + below * factor(b.color.dst_factor), a * factor(b.alpha.src_factor) + t * factor(b.alpha.dst_factor))
+    }
+
+    #[test]
+    fn aside_then_composed_as_direct() {
+        // The additive shader has already applied its alpha and returns 1.
+        let layers = [(1, 0.8, 0.5), (0, 0.1, 1.0), (DARKENED, 0.9, 0.25), (1, 0.3, 0.7)];
+        let scene = 0.4;
+        let (mut direct, mut aside) = (scene, (0.0, 1.0));
+        for (mode, c, a) in layers {
+            let b = small_blend(mode).unwrap().1;
+            direct = blend(b, (c, a), (direct, 1.0)).0;
+            aside = blend(b, (c, a), aside);
+        }
+        assert!((scene * aside.1 + aside.0 - direct).abs() < 1e-6, "{direct} {aside:?}");
+        assert!([2, STRONG, OPAQUE, REFRACTION, SCREEN_ADD, GAP].iter().all(|&m| small_blend(m).is_none()));
     }
 }

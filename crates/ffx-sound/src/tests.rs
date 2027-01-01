@@ -43,7 +43,7 @@ fn server_1001_wait_counter() {
     batch_value[0] = 57;
     assert_eq!(words_value(&p.rpc(0x1000, 0, &batch_value, 64).unwrap())[0], 0);
     assert!(p.rpc(0x1001, 0, &request_value, 4).is_none());
-    p.render(&mut [0; 1920]);
+    p.render(&mut [0; 1920], &mut Vec::new());
     assert_eq!(words_value(&p.rpc(0x1001, 0, &request_value, 4).unwrap()), [1]);
 }
 
@@ -62,7 +62,7 @@ fn rendering_slicing_independent() {
         p.spu.cores[1].mmix = 0x0FCC;
         p.spu.key_on(0, 1);
         let mut s = vec![0i16; 9600];
-        s.chunks_mut(step).for_each(|c| p.render(c));
+        s.chunks_mut(step).for_each(|c| p.render(c, &mut Vec::new()));
         s
     };
     let a = sound(1920);
@@ -124,13 +124,37 @@ fn volume_negative_weak() {
         (p.spu.cores[0].vmixl, p.spu.cores[0].vmixr, p.spu.cores[1].mmix) = (1, 1, 0x0FCC);
         p.spu.key_on(0, 1);
         let mut s = vec![0i16; 9600];
-        p.render(&mut s);
+        p.render(&mut s, &mut Vec::new());
         s.iter().map(|x| i32::from(*x).abs()).max().unwrap()
     };
     let (full_value, half) = (pic(0x3FFF), pic(0x2000));
     assert!(full_value > 1000 && (full_value / 2 - half).abs() < 20, "{full_value} {half}");
     assert!(pic(0x7FF8) <= 20, "{}", pic(0x7FF8));
     assert!((pic(0x6000) - half).abs() < 20);
+}
+
+/// Music apart: at a third of the ticks, a third of the same sound, and nothing of it left in the rest.
+#[test]
+fn music_apart_keeps_its_speed() {
+    let play = |apart: Option<u32>, blocks: usize| {
+        let mut p = driver_value();
+        let mut block_value = [0x5Au8; 16];
+        (block_value[0], block_value[1]) = (0x20, 0x07);
+        p.spu.write_value(0x6000, &block_value);
+        let v = p.spu.voice_mut(0);
+        (v.vol, v.height_value, v.adsr1, v.adsr2, v.ssa) = ([0x2000; 2], 0x0800, 0x00FF, 0x5FC0, 0x6000);
+        (p.spu.cores[0].vmixl, p.spu.cores[0].vmixr, p.spu.cores[1].mmix, p.spu.music) = (1, 1, 0x0FCC, 1);
+        p.spu.key_on(0, 1);
+        p.music_apart(apart);
+        let (mut rest, mut music) = (vec![0i16; 2 * crate::spu::BLOCK * blocks], Vec::new());
+        p.render(&mut rest, &mut music);
+        (rest, music)
+    };
+    let (whole, none) = play(None, 10);
+    let (rest, music) = play(Some(Driver::SHARE / 3), 30);
+    assert!(none.is_empty() && whole.iter().any(|v| *v != 0));
+    assert!(rest.iter().all(|v| *v == 0));
+    assert_eq!(music, whole);
 }
 
 /// `SON_IRX` = IOPSOUND.IRX, `SON_PCSX2` = file prefixes `.iop` / `.spu`: the sound of a PCSX2 state carries on.
@@ -152,7 +176,7 @@ fn states_pcsx2() {
         p.spu.volumes = crate::spu::Volumes::Hardware;
         let mut pcm = vec![0i16; 2 * 960 * 250];
         for b in pcm.chunks_mut(1920) {
-            p.render(b);
+            p.render(b, &mut Vec::new());
         }
         let mut jump_value = 0;
         for k in 2..pcm.len() {

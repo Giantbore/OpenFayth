@@ -9,7 +9,7 @@ struct Parameters {
     scene_size: vec2<f32>,             // pixels of the scene texture
     target_size: vec2<f32>,             // pixels of the final target (reserved for the callers)
     strips: vec2<f32>,                   // top, bottom: fraction of the height of the scene
-    blur: vec2<f32>,                     // weight of the previous image, active
+    blur: vec2<f32>,                     // weight of the previous image, active (1 + share of the one before it)
     fades_color: array<vec4<f32>, 4>, // rgb = byte/255, a = alpha of the quad (code/128)
     fades_a: array<vec4<f32>, 4>,       // fix (code/128), A, B, C (0 = alpha, 2 = fix)
     fades_b: array<vec4<f32>, 4>,       // D, active (1 if the fade applies); [0].z: 1 = displayed target (output alpha forced to 1)
@@ -22,6 +22,7 @@ struct Parameters {
 @group(1) @binding(1) var photo: texture_2d<f32>;
 @group(1) @binding(2) var filter_v: sampler;
 @group(1) @binding(3) var previous: texture_2d<f32>;
+@group(1) @binding(4) var older: texture_2d<f32>;
 
 struct Output {
     @builtin(position) position: vec4<f32>,
@@ -176,7 +177,8 @@ fn full(s: Output, fsr: bool) -> vec4<f32> {
     }
     // Game blur: same pixel of the previous image, (Cs - Cd)*FIX + Cd.
     if (p.blur.y > 0.5) {
-        let before = textureSampleLevel(previous, filter_v, uv_scene, 0.0);
+        var before = textureSampleLevel(previous, filter_v, uv_scene, 0.0);
+        if (p.blur.y > 1.0) { before = mix(before, textureSampleLevel(older, filter_v, uv_scene, 0.0), p.blur.y - 1.0); }
         c = vec4<f32>(clamp(mix(c.rgb, before.rgb, p.blur.x), vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
     }
     // The destination alpha is kept.

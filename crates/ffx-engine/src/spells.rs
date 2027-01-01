@@ -6,7 +6,7 @@
 //! Origin: ref/ffxdecomp include/ffx/types_atel.h (ShapeDrawParams), model_draw_types.h (OpMdDrawReq).
 use crate::color_ramps::{self, Ramp};
 use std::collections::HashMap;
-use crate::effects::{packet_model, packet_reflection, packet_sprites_z, range_faces, rank_depth, Skin, Reflection, Sorting, RANK_IMMEDIATE, Ram, Sprite, Textures, TEX0_PHOTO, TEX0_PREVIOUS};
+use crate::effects::{packet_model, packet_faces, packet_reflection, packet_sprites_z, range_faces, rank_depth, Skin, Reflection, Sorting, RANK_IMMEDIATE, Ram, Sprite, Textures, TEX0_PHOTO, TEX0_PREVIOUS};
 
 /// void *op_shape_draw(OpShapePacket *a0, ShapeDrawParams *a1)
 /// Battle-effect blur: the previous image redrawn on top, in the list (`opp_blur`) or straight away.
@@ -83,6 +83,10 @@ const ENCOUNTER: std::ops::Range<u32> = 0x004f_8620..0x0051_8d40;
 const TBP_PHOTO: u64 = 0x1a00;
 /// The game clears the depth before the fragments: they pass in front of the whole scene (part of the range reserved for them).
 const BEFORE_PLAN: f32 = 1.0 / 32.0;
+/// Brings a drawing into that range.
+pub(crate) fn to_glass(corners: &mut [[f32; 4]; 4]) { for c in corners { c[2] = c[2] * BEFORE_PLAN + c[3] * 16_777_216.0 * (1.0 - BEFORE_PLAN); } }
+/// Is a drawing in that range? (a hair of margin for rounding)
+pub(crate) fn on_glass(corners: &[[f32; 4]; 4]) -> bool { corners.iter().all(|c| c[3] > 0.0 && c[2] >= c[3] * 16_777_216.0 * (1.0 - BEFORE_PLAN) * 0.9999) }
 
 /// Game side, at the entry of `op_md_ref_nolight`: request, matrix, local matrix, reflected texture and scale.
 pub fn note_reflection(a0: u32, a1: u32, texture: u32, scale_value: f32, lw: impl Fn(u32) -> u32) -> CallSpell {
@@ -272,10 +276,15 @@ pub(crate) fn read_ranks(ram: &[u8], calls: &[CallSpell], ramps: &mut Vec<Ramp>)
     let battle_input = r.u8(crate::characters::BATTLE_STATE_ADDRESS) != 0 || r.u8(crate::characters::ADDRESS_REQUEST_BATTLE) != 0;
     let composed: Vec<u32> = crate::compose::layers(calls).iter().map(|c| c.tbp).collect();
     // Identity of the drawings from one call to the next image: the function and the drawn object (see `Sprite::ident`).
-    let (mut call_start, mut source) = (0, 0);
+    let identity = |a: &CallSpell| if a.object == 0 { 0 } else { (a.function as u64) << 32 | a.object as u64 };
+    // Drawings of each object: how many in the image, how many so far.
+    let mut drawings: HashMap<u64, [u32; 2]> = HashMap::new();
+    for a in calls { drawings.entry(identity(a)).or_default()[1] += 1; }
+    let (mut call_start, mut source, mut call) = (0, 0, [0, 1]);
     for (rank, a) in calls.iter().enumerate() {
-        crate::effects::identify(&mut output[call_start..], source);
-        (call_start, source) = (output.len(), if a.object == 0 { 0 } else { (a.function as u64) << 32 | a.object as u64 });
+        crate::effects::identify_call(&mut output[call_start..], source, call);
+        (call_start, source) = (output.len(), identity(a));
+        if let Some(d) = drawings.get_mut(&source) { call = *d; d[0] += 1; }
         let d = Ram(&a.data_value);
         if a.function == color_ramps::KE_MDL_MK_TK_CLUT {
             if a.data_value[16] != 0 { palettes[1].insert(d.u32(12), [d.u32(0), d.u32(4), d.u32(8)]); }
@@ -362,7 +371,7 @@ pub(crate) fn read_ranks(ram: &[u8], calls: &[CallSpell], ramps: &mut Vec<Ramp>)
                 let reflection = Reflection { tex0: r.u64(texture), size_value: [10, 11].map(|o| ((r.u8(texture + o) as i32) << 4).max(1)),
                     scale_value: d.f32(REQUEST + 2 * MATRIX + 4).trunc() / 4096.0, frame_of_reference, normals: d.u32(MD_NORMALS as u32) };
                 packet_reflection(&r, &matrix, a.object, &skin_value, &reflection, rank as u16, &mut output);
-            } else if a.copy.is_empty() { packet_model(&r, &r, &matrix, a.object, &skin_value, rank as u16, &mut output);
+            } else if a.copy.is_empty() { packet_faces(&r, &r, &matrix, a.object, &skin_value, rank as u16, &mut output);
             } else { packet_model(&Ram(&a.copy), &r, &matrix, 0, &Skin { points: 0x20, ..skin_value }, rank as u16, &mut output); }
             let offset = d.u16(MD_TBP) as u64 | (d.u16(MD_CBP) as u64) << 37;
             for s in output[start_data..].iter_mut().filter(|s| s.tex0 != crate::module_particles::TEX0_POINT) { s.tex0 = s.tex0.wrapping_add(offset); }
@@ -375,14 +384,14 @@ pub(crate) fn read_ranks(ram: &[u8], calls: &[CallSpell], ramps: &mut Vec<Ramp>)
             if !reflection && d.u32(0) & MD_SLICE == 0 { crate::effects::scramble(&r, &mut output[start_data..], d.u32(0) & 0x200 != 0, d.u32(0) & 0x100 != 0, true); }
             // The same resident models serve the ripples around the swimmers: they keep their depth.
             if battle_input && ENCOUNTER.contains(&(a.object & 0x01ff_ffff)) {
-                for c in output[start_data..].iter_mut().flat_map(|s| &mut s.corners) { c[2] = c[2] * BEFORE_PLAN + c[3] * 16_777_216.0 * (1.0 - BEFORE_PLAN); }
+                for s in &mut output[start_data..] { to_glass(&mut s.corners); }
             }
             let immediate = d.u32(0) & (IMMEDIATE | MD_SLICE) != 0;
             // op_md_ref_nolight always sorts face by face.
             range_faces(Sorting::choose(immediate, reflection || d.u32(0) & MD_PER_FACE != 0, matrix_z.as_ref().unwrap_or(&matrix)), !reflection && d.u32(0) & MD_WRITE_Z != 0, &mut output, &mut ranks_value);
         }
     }
-    crate::effects::identify(&mut output[call_start..], source);
+    crate::effects::identify_call(&mut output[call_start..], source, call);
     ranks_value.resize(output.len(), 0);
     (output, ranks_value)
 }

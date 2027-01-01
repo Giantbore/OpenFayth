@@ -17,10 +17,15 @@ const FILE_STEP: u32 = 5;
 // Archive of a model file (CbArcHdr) and its parts.
 const ARCHIVE_MODEL: u32 = 0x10;
 const ARCHIVE_TEXTURES: u32 = 0x18;
+const ARCHIVE_PLACES: u32 = 0x20; // named places of the body: ParamEntry[] (key, bone, offset)
+const ARCHIVE_COUNT_PLACES: u32 = 0x24;
+const PLACE_SIZE: u32 = 16;
+const PLACE_JAW: u16 = 0x0d; // the bone that `Ch_Mouth` turns when the character speaks
 const ARCHIVE_REMAPS: u32 = 0x30;
 const ARCHIVE_COUNT_REMAPS: u32 = 0x34;
 const ARCHIVE_PARAMETERS: u32 = 0x58; // CbParamData
 const PARAMETERS_REFLECTION: u32 = 0x38; // size, coefficient, colour
+const BLOCK_ARCHIVE: u32 = 0x6c; // ChrParam: archive of the loaded model
 const MODEL_COUNT_BONES: u32 = 0x0a;
 const MODEL_COLORS: u32 = 0x18;
 const MODEL_REPOS: u32 = 0x1c; // ChrBoneInit[]
@@ -44,15 +49,15 @@ const BUSTS: [(u16, usize, usize); 1] = [(3, 2, 1)];
 enum Drive {
     /// Matrix of this bone of the simple model.
     Simple(u16),
-    /// Rest position under the parent (fingers: see `fingers`).
+    /// Rest position under the parent (fingers and jaw: see `joints`).
     Parent,
 }
 
 struct Bone { parent: u16, drive: Drive, /** Rest position relative to the parent. */ local: Mat4 }
 
-/// How a finger of the detailed hand turns against its hand.
+/// How a finger of the detailed hand turns against its hand, or the jaw against the head.
 enum Finger {
-    /// Like a finger of the simple hand (hand, finger).
+    /// Like a finger of the simple hand (hand, finger), or its jaw (head, jaw).
     Follows(u16, u16),
     /// Always closed, like simple hands whose fingers do not move: they were modelled around the weapon.
     Closed(Mat4),
@@ -72,6 +77,9 @@ struct Detailed {
     bones: Vec<Bone>,
     /// Bones, parents first.
     order: Vec<u16>,
+    /// Jaw, and the bone of the head that carries it. The game's table leaves it out: only its tip followed the simple jaw,
+    /// and the characters spoke with their mouth closed.
+    jaw: Option<(u16, u16)>,
     simple_bones: usize,
     simple_rest: OnceLock<Vec<Mat4>>,
     textures: Vec<TextureRaw>,
@@ -173,6 +181,11 @@ fn skinned(model: &Model, skin: &[Influence], bone: &dyn Fn(u16) -> Mat4) -> [f3
     p
 }
 
+/// Jaw of a model: `places` is the table of its archive, of `count` entries.
+fn jaw_bone(ram: &[u8], places: u32, count: u32) -> Option<u16> {
+    (0..count.min(64)).map(|k| places + PLACE_SIZE * k).find(|&e| u16_(ram, e) & 0x3fff == PLACE_JAW).map(|e| u16_(ram, e + 2)).filter(|&b| b != 0)
+}
+
 fn point(p: [f32; 3], m: &Mat4) -> [f32; 3] { std::array::from_fn(|k| p[0] * m[0][k] + p[1] * m[1][k] + p[2] * m[2][k] + m[3][k]) }
 
 impl Detailed {
@@ -203,7 +216,28 @@ impl Detailed {
         for (simple, &b) in remap.iter().enumerate() {
             if b != NOT_COVERED { bones.get_mut(b as usize)?.drive = Drive::Simple(simple as u16); }
         }
-        Some(Detailed { plan: Arc::new(plan), bones, order, simple_bones: remap.len(), simple_rest: OnceLock::new(), textures, additive, base_colors, reflection, cloth: OnceLock::new(), rest: world, without_bust: OnceLock::new() })
+        // The jaw carries everything below it: the pieces that followed the simple jaw by themselves move with it.
+        let jaw = jaw_bone(&ram, part(&ram, ARCHIVE_PLACES), u32_(&ram, FILE_ADDRESS + ARCHIVE_COUNT_PLACES)).filter(|&j| bones.get(j as usize).is_some_and(|b| b.drive == Drive::Parent));
+        let above = |bones: &[Bone], b: u16| bones.get(b as usize).map(|x| x.parent).filter(|&p| p != b && (p as usize) < bones.len());
+        let jaw = jaw.and_then(|j| {
+            let head = std::iter::successors(above(&bones, j), |&b| above(&bones, b)).take(bones.len()).find(|&b| bones[b as usize].drive != Drive::Parent)?;
+            Some((j, head))
+        });
+        if let Some((j, _)) = jaw {
+            for b in 0..bones.len() as u16 {
+                if std::iter::successors(above(&bones, b), |&b| above(&bones, b)).take(bones.len()).any(|p| p == j) { bones[b as usize].drive = Drive::Parent; }
+            }
+        }
+        Some(Detailed { plan: Arc::new(plan), bones, order, jaw, simple_bones: remap.len(), simple_rest: OnceLock::new(), textures, additive, base_colors, reflection, cloth: OnceLock::new(), rest: world, without_bust: OnceLock::new() })
+    }
+
+    /// The bones that follow a joint of the simple model outside of the game's table: fingers and jaw.
+    fn joints(&self, simple: &(Vec<(u16, Mat4)>, Vec<Mat4>, Vec<u16>), simple_jaw: Option<u16>) -> HashMap<u16, (u16, Finger)> {
+        let mut found = self.fingers(simple);
+        if let (Some((jaw, head)), Some(simple_jaw)) = (self.jaw, simple_jaw.filter(|&b| (b as usize) < simple.1.len())) {
+            if let Drive::Simple(simple_head) = self.bones[head as usize].drive { found.insert(jaw, (head, Finger::Follows(simple_head, simple_jaw))); }
+        }
+        found
     }
 
     /// Finds the fingers: the simple hand has a thumb and two pairs of fingers, the detailed one five fingers.
@@ -216,6 +250,7 @@ impl Detailed {
         let distance = |a: &Mat4, b: &Mat4| (0..3).map(|k| (a[3][k] - b[3][k]).powi(2)).sum::<f32>();
         let mut found = HashMap::new();
         for (&simple_hand, &hand) in &covers {
+            if self.jaw.is_some_and(|(_, head)| head == hand) { continue; }
             let bases = simple_children(simple_hand);
             let chains = own_children(hand);
             // Hands are far from the middle of the body: hair may have five strands too.
@@ -478,7 +513,8 @@ pub(super) fn dress(ram: &[u8], actor: u32, simple: &PlanModel, instance: &mut I
         state.new_models.push((model, d.plan.clone()));
         let textures = d.textures.iter().map(|t| { let n = new_id(); state.textures_new.push((n, t.clone())); n }).collect();
         let rest = skeleton(ram, m);
-        let fingers = d.fingers(&rest);
+        let archive = u32_(ram, u32_(ram, actor + ACTOR_PARAMETERS) + BLOCK_ARCHIVE);
+        let fingers = d.joints(&rest, jaw_bone(ram, u32_(ram, archive + ARCHIVE_PLACES), u32_(ram, archive + ARCHIVE_COUNT_PLACES)));
         let _ = d.simple_rest.set(rest.1);
         (model, textures, fingers)
     });
@@ -551,8 +587,45 @@ mod tests {
             assert_eq!(d.order.len(), d.bones.len());
             assert!(d.textures.iter().all(|t| t.decode().is_some()));
             let vertices: usize = d.plan.model.parts_value.iter().map(|p| p.vertices_count as usize).sum();
+            // Every one of them can open the mouth, and the lower lip hangs on the jaw.
+            let (jaw, head) = d.jaw.unwrap();
+            assert!(d.bones[head as usize].drive != Drive::Parent && d.bones.iter().filter(|b| b.parent == jaw).all(|b| b.drive == Drive::Parent));
             println!("{} vertices {vertices} bones {} cloth {} materials {} colors {:?}", k + 1, d.bones.len(), d.plan.simulated.len(), d.plan.materials.len(), &d.base_colors[..d.base_colors.len().min(3)]);
             assert!(vertices > 4000);
+        }
+    }
+
+    /// Needs FFX_ISO (otherwise skipped): when the simple jaw opens like in `Ch_Mouth`, the detailed chin goes down as much.
+    #[test]
+    fn detailed_mouths_open() {
+        const FIRST_SIMPLE_FILE: u32 = 11_654;
+        let Ok(iso) = std::env::var("FFX_ISO") else { return };
+        let path = std::path::Path::new(&iso);
+        ffx_assets::language_pack::prepare(path, &[]).unwrap();
+        let mut iso = ffx_assets::iso::Iso::open_data(path).unwrap();
+        for k in 0..CHARACTERS as u32 {
+            let d = Detailed::new(&iso.read_data(FIRST_FILE + FILE_STEP * k).unwrap(), k as u16 + 1).unwrap();
+            let mut ram = vec![0u8; FILE_ADDRESS as usize];
+            ram.extend(iso.read_data(FIRST_SIMPLE_FILE + FILE_STEP * k).unwrap());
+            let at = |offset: u32| FILE_ADDRESS + u32_(&ram, FILE_ADDRESS + offset);
+            let simple = skeleton(&ram, at(ARCHIVE_MODEL));
+            let simple_jaw = jaw_bone(&ram, at(ARCHIVE_PLACES), u32_(&ram, FILE_ADDRESS + ARCHIVE_COUNT_PLACES)).unwrap();
+            let joints = d.joints(&simple, Some(simple_jaw));
+            let (parent, local) = simple.0[simple_jaw as usize];
+            // Lowest place of the bones that hang on the jaw (y goes down), and how far the jaw itself moved.
+            let chin = |degrees: f32| {
+                let (sin, cos) = (-degrees).to_radians().sin_cos();
+                let mut open = IDENTITY;
+                (open[0][0], open[0][1], open[1][0], open[1][1]) = (cos, sin, -sin, cos);
+                let turned = product(&product(&open, &local), &simple.1[parent as usize]);
+                let pose = d.pose(&|b| if b == simple_jaw { turned } else { simple.1[b as usize] }, &joints, &simple.1);
+                let jaw = d.jaw.unwrap().0;
+                let tip = (0..d.bones.len()).filter(|&b| d.bones[b].parent == jaw).max_by(|&a, &b| (d.rest[jaw as usize][3][2] - d.rest[a][3][2]).total_cmp(&(d.rest[jaw as usize][3][2] - d.rest[b][3][2]))).unwrap();
+                (pose[tip][3], (0..3).map(|i| (pose[tip][3][i] - pose[jaw as usize][3][i]).powi(2)).sum::<f32>().sqrt())
+            };
+            let ((shut, reach), (open, _)) = (chin(0.0), chin(7.0));
+            println!("{} chin {:.0} down, {:.0} aside, reach {reach:.0}", k + 1, open[1] - shut[1], open[0] - shut[0]);
+            assert!(open[1] - shut[1] > 0.04 * reach && (open[0] - shut[0]).abs() < 0.02 * reach);
         }
     }
 }

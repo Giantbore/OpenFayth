@@ -1,7 +1,7 @@
 //! Intermediate images: the STATES of two game images are blended, then the scene is redrawn. Calculation only, without GPU.
 //! `a` is the displayed image, `b` the next one, `t` in 0..1 the exact instant between the two.
 
-use crate::{ambience::{ObjectState, RenderingState}, effects::{Homogeneous, Sprite}, weather::{Halo, Source}, characters::{position_camera, CharactersState, InstanceState, ShadowState, ProjectedShadow}, Ambience};
+use crate::{ambience::{ObjectState, RenderingState}, effects::{Homogeneous, Sprite, FACE, FACE_BITS}, weather::{Halo, Source}, characters::{position_camera, CharactersState, InstanceState, ShadowState, ProjectedShadow}, Ambience};
 use ffx_models::skin::Mat4;
 use std::collections::{HashMap, HashSet};
 
@@ -271,36 +271,64 @@ impl Reprojection {
 fn screen(p: Homogeneous) -> [f32; 2] { [p[0] / p[3], p[1] / p[3]] }
 
 /// Do the four corners move together, and only slightly once the camera is removed? `tracking`: the corners of `n` seen by the
-/// camera of the other image.
-fn consistent(n: &[Homogeneous; 4], other_value: &[Homogeneous; 4], tracking: &[Homogeneous; 4]) -> bool {
+/// camera of the other image. `certain`: the same face of a mesh, whose corners may move apart when it is close.
+fn consistent(n: &[Homogeneous; 4], other_value: &[Homogeneous; 4], tracking: &[Homogeneous; 4], certain: bool) -> bool {
     if n.iter().chain(other_value).chain(tracking).any(|p| !(p[3] > 0.0)) { return false; }
     let gaps_value: [[f32; 2]; 4] = std::array::from_fn(|i| { let (a, b) = (screen(n[i]), screen(other_value[i])); [b[0] - a[0], b[1] - a[1]] });
     let average = [0, 1].map(|k| gaps_value.iter().map(|e| e[k]).sum::<f32>() / 4.0);
     let clamp_value = SPRITE_GAP.max(average[0].hypot(average[1]) / 2.0);
     let clean: f32 = (0..4).map(|i| { let (a, b) = (screen(tracking[i]), screen(other_value[i])); (b[0] - a[0]).hypot(b[1] - a[1]) }).sum::<f32>() / 4.0;
-    gaps_value.iter().all(|e| (e[0] - average[0]).hypot(e[1] - average[1]) <= clamp_value) && clean <= SPRITE_MOVEMENT
+    (certain || gaps_value.iter().all(|e| (e[0] - average[0]).hypot(e[1] - average[1]) <= clamp_value)) && clean <= SPRITE_MOVEMENT
 }
 
 /// Safe pairs between `n` and `other_value`: same identity, same number of drawings under this identity, taken in order.
-fn pairs_value<'a>(n: impl Iterator<Item = &'a Sprite> + Clone, other_value: impl Iterator<Item = &'a Sprite>) -> Vec<Option<usize>> {
-    let mut la: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (j, s) in other_value.enumerate() { if s.ident != 0 { la.entry(s.ident).or_default().push(j); } }
-    let mut here_value: HashMap<u64, usize> = HashMap::new();
-    for s in n.clone() { *here_value.entry(s.ident).or_default() += 1; }
-    let mut rank: HashMap<u64, usize> = HashMap::new();
-    n.map(|s| {
-        let k = rank.entry(s.ident).or_default();
-        let j = la.get(&s.ident).filter(|v| Some(&v.len()) == here_value.get(&s.ident)).map(|v| v[*k]);
-        *k += 1;
-        j
-    }).collect()
+/// A mesh laid many times side by side under one identity (sea) has no pairs: which tiles are in view changes with the camera,
+/// and following the camera is enough to place them. Second: from `n` to `other_value`, sliding of the image over each mesh, the
+/// same for all its faces and all its tiles.
+fn pairs_value(n: &[&Sprite], other_value: &[&Sprite], to_other: Option<&Reprojection>) -> (Vec<Option<usize>>, HashMap<u64, [f32; 2]>) {
+    let sorted = |l: &[&Sprite]| {
+        let mut v: Vec<_> = l.iter().enumerate().filter(|(_, s)| s.ident != 0).map(|(i, s)| (s.ident, i)).collect();
+        v.sort_unstable();
+        v
+    };
+    let (mut pairs, mut slides, mut latest, mut tiles) = (vec![None; n.len()], HashMap::new(), 0, false);
+    let (order, other_order) = (sorted(n), sorted(other_value));
+    let mut rest = &other_order[..];
+    for group in order.chunk_by(|a, b| a.0 == b.0) {
+        let ident = group[0].0;
+        rest = &rest[rest.iter().take_while(|o| o.0 < ident).count()..];
+        let same = rest.iter().take_while(|o| o.0 == ident).count();
+        if same == 0 { continue; }
+        let (s, p) = (n[group[0].1], other_value[rest[0].1]);
+        if is_face(s) && ident >> FACE_BITS != latest {
+            latest = ident >> FACE_BITS;
+            slides.insert(latest, slide(s, p));
+            // Tiles: most of those of one image are at the same place of the world in the other.
+            let still = |i: usize| to_other.is_some_and(|v| { let a = v.point(n[i].corners[0]); rest[..same].iter().any(|o| near_screen(a, other_value[o.1].corners[0])) });
+            tiles = group.len().max(same) > 1 && 2 * group.iter().filter(|g| still(g.1)).count() >= group.len().min(same);
+        }
+        if same == group.len() && !(tiles && is_face(s)) { for (&(_, i), &(_, j)) in group.iter().zip(rest) { pairs[i] = Some(j); } }
+    }
+    (pairs, slides)
 }
+
+/// Same place of the screen and same distance, to within half a pixel.
+fn near_screen(a: Homogeneous, b: Homogeneous) -> bool {
+    let ((x, y), w) = ((screen(a), screen(b)), (a[3] - b[3]).abs());
+    w <= 0.002 * b[3].abs() && (x[0] - y[0]).abs() <= 0.5 && (x[1] - y[1]).abs() <= 0.5
+}
+
+/// Sliding of the image from `s` to `p`, by the shortest way round the repeated image.
+fn slide(s: &Sprite, p: &Sprite) -> [f32; 2] { [0, 1].map(|k| { let d = p.uv[0][k] - s.uv[0][k]; d - d.round() }) }
+fn is_face(s: &Sprite) -> bool { s.ident & FACE != 0 && s.repeat }
 
 /// A drawing of the closest image, placed at instant `t`: between its two positions if it has a safe pair, otherwise
 /// carried along by the camera.
 fn place(s: &Sprite, pair: Option<&Sprite>, t: f32, follow: Option<&Reprojection>, to_other: Option<&Reprojection>) -> Sprite {
     let mut r = *s;
-    let pair = pair.filter(|p| p.blend_value == s.blend_value && consistent(&s.corners, &p.corners, &to_other.map_or(s.corners, |v| v.corners(s.corners))));
+    // The broken glass of the battle entry hangs in front of the eye, not in the world: the camera does not carry it.
+    let (follow, to_other) = if crate::spells::on_glass(&s.corners) { (None, None) } else { (follow, to_other) };
+    let pair = pair.filter(|p| p.blend_value == s.blend_value && consistent(&s.corners, &p.corners, &to_other.map_or(s.corners, |v| v.corners(s.corners)), is_face(s)));
     match pair {
         Some(p) => {
             let (a, b) = if t < 0.5 { (s, p) } else { (p, s) };
@@ -323,12 +351,19 @@ impl Cameras {
     /// List of the closest image (its drawing order), each drawing placed at the wanted instant.
     pub fn sprites(&self, a: &[Sprite], b: &[Sprite]) -> Vec<Sprite> {
         let (n, other_value) = if self.t < 0.5 { (a, b) } else { (b, a) };
-        pairs_value(n.iter(), other_value.iter()).into_iter().zip(n).map(|(j, s)| place(s, j.map(|j| &other_value[j]), self.t, self.follow.as_ref(), self.to_other.as_ref())).collect()
+        let (pairs, slides) = pairs_value(&n.iter().collect::<Vec<_>>(), &other_value.iter().collect::<Vec<_>>(), self.to_other.as_ref());
+        // Share of the way from the closest image to the other.
+        let part = self.t.min(1.0 - self.t);
+        pairs.into_iter().zip(n).map(|(j, s)| {
+            let mut r = place(s, j.map(|j| &other_value[j]), self.t, self.follow.as_ref(), self.to_other.as_ref());
+            if let Some(d) = slides.get(&(s.ident >> FACE_BITS)).filter(|_| is_face(s)) { r.uv = r.uv.map(|c| [c[0] + d[0] * part, c[1] + d[1] * part]); }
+            r
+        }).collect()
     }
 
     pub fn halos(&self, a: &[Halo], b: &[Halo]) -> Vec<Halo> {
         let (n, other_value) = if self.t < 0.5 { (a, b) } else { (b, a) };
-        pairs_value(n.iter().map(|h| &h.sprite), other_value.iter().map(|h| &h.sprite)).into_iter().zip(n).map(|(j, h)| {
+        pairs_value(&n.iter().map(|h| &h.sprite).collect::<Vec<_>>(), &other_value.iter().map(|h| &h.sprite).collect::<Vec<_>>(), None).0.into_iter().zip(n).map(|(j, h)| {
             let p = j.map(|j| &other_value[j]);
             let source = match (h.source, p.and_then(|p| p.source)) {
                 (Some(x), Some(y)) => {
@@ -545,6 +580,24 @@ mod tests {
     }
 
     #[test]
+    fn mesh_faces_slide_together() {
+        let m = camera(0.0, 0.0);
+        let face = |rank: u64, x: f32, u: f32| Sprite { ident: FACE | 5 << FACE_BITS | rank, repeat: true, uv: [[u + rank as f32 / 4.0, 0.0]; 4], ..sprite(0, x) };
+        // Face 1 leaves the view, face 3 enters it: the others stay paired, and all slide by the same amount, past the wrap too.
+        let (a, b) = ([face(1, 0.0, 0.9), face(2, 10.0, 0.9)], [face(2, 14.0, 0.1), face(3, 24.0, 0.1)]);
+        let place = |t: f32| Cameras::new_item(&m, &m, t).sprites(&a, &b).iter().map(|s| (s.corners[0][0] - 2048.0, (s.uv[0][0] * 1000.0).round())).collect::<Vec<_>>();
+        assert_eq!(place(0.25), [(0.0, 1200.0), (11.0, 1450.0)]);
+        assert_eq!(place(0.75), [(13.0, 550.0), (24.0, 800.0)]);
+        // Tiles laid every 40 pixels: one leaves the view, another enters it, as many on both sides. None goes to its neighbour.
+        let (a, b) = ([face(1, 0.0, 0.9), face(1, 40.0, 0.9)], [face(1, 40.0, 0.1), face(1, 80.0, 0.1)]);
+        let place = |a: &[Sprite], b: &[Sprite]| Cameras::new_item(&m, &m, 0.25).sprites(a, b).iter().map(|s| ((s.corners[0][0] - 2048.0).round(), (s.uv[0][0] * 1000.0).round())).collect::<Vec<_>>();
+        assert_eq!(place(&a, &b), [(0.0, 1200.0), (40.0, 1200.0)]);
+        // The same mesh drawn for two things that move: each goes its way.
+        let b = [face(1, 8.0, 0.1), face(1, 32.0, 0.1)];
+        assert_eq!(place(&a, &b), [(2.0, 1200.0), (38.0, 1200.0)]);
+    }
+
+    #[test]
     fn sprites_paired_per_identity() {
         let m = camera(0.0, 0.0);
         let x = |l: &[Sprite]| l.iter().map(|s| s.corners[0][0] - 2048.0).collect::<Vec<_>>();
@@ -557,6 +610,17 @@ mod tests {
         assert_eq!(x(&Cameras::new_item(&m, &m, 0.25).sprites(&[sprite(7, 0.0)], &[sprite(7, 300.0)])), [0.0]);
         // Different number under the same identity: no pair.
         assert_eq!(x(&Cameras::new_item(&m, &m, 0.25).sprites(&[sprite(7, 0.0)], &[sprite(7, 4.0), sprite(7, 8.0)])), [0.0]);
+    }
+
+    #[test]
+    fn broken_glass_ignores_the_camera() {
+        let (a, b) = (camera(0.0, 0.0), camera(40.0, 0.0));
+        let mut s = sprite(0, 50.0);
+        for c in &mut s.corners { *c = [c[0] * 30.0, c[1] * 30.0, 0.0, 30.0]; }
+        let moved = |s: Sprite| Cameras::new_item(&a, &b, 0.25).sprites(&[s], &[])[0].corners != s.corners;
+        assert!(moved(s));
+        crate::spells::to_glass(&mut s.corners);
+        assert!(!moved(s));
     }
 
     #[test]

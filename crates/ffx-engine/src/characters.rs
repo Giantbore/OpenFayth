@@ -13,7 +13,7 @@
 
 use crate::{map::Image, clip_matrix, Engine, FORMAT, DEPTH};
 use ffx_assets::{resident::{palette_from_clut, Tex0}, texture::decode_rgba, vram::{bits_stream, is_indexed, PSM_T8, PSM_T8H}};
-use ffx_models::{format::Model, skin::{influences, product, Mat4, IDENTITY}, buffers::{InfluenceGpu, MeshGpu, GROUP_AT_REPOS}};
+use ffx_models::{format::Model, skin::{influences, product, product_single, Mat4, IDENTITY}, buffers::{InfluenceGpu, MeshGpu, GROUP_AT_REPOS}};
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 pub mod detailed;
@@ -1649,7 +1649,7 @@ impl CharacterGpu {
             let Some(model) = self.models.get_mut(&e.model) else { continue };
             if model.mesh.is_none() { model.mesh = Some(build_mesh(m, &model.plan)); }
             let Some(mesh) = &model.mesh else { continue };
-            let places = self.places.len();
+            let (places, sent) = (self.places.len(), self.data_value.len());
             let params = write_pose(&mut self.data_value, self.alignment_value, &mut self.places, &model.plan, mesh, e, &state_value.camera, state_value.screen);
             let shown_item = if self.hd.is_empty() { None } else { Some(self.shown_item(e.model, &e.textures)) };
             let textures = shown_item.as_ref().unwrap_or(&e.textures);
@@ -1661,6 +1661,12 @@ impl CharacterGpu {
             let array_value = &self.arrays[textures];
             let start_data = self.random_draws.len();
             if let Some(mesh) = self.models.get(&e.model).and_then(|m| m.mesh.as_ref()) { random_draws(mesh, &self.places[places..], e, &array_value.full_data, array_value.links.len() > 1, &mut self.random_draws); }
+            // Entirely off the screen, its shadow too: nothing to send.
+            if start_data == self.random_draws.len() && (e.projected_shadow.is_none() || self.places[places..].iter().all(|p| p.shadow_outside)) {
+                self.places.truncate(places);
+                self.data_value.truncate(sent);
+                continue;
+            }
             self.actors.push(ActorReady { model: e.model, params, places, projected: e.projected_shadow.is_some(), images: array_value.links.clone(), random_draws: start_data..self.random_draws.len() });
         }
         if !self.data_value.is_empty() {
@@ -1798,9 +1804,10 @@ fn write_pose(data_value: &mut Vec<u8>, alignment_value: usize, places: &mut Vec
     let rank = |o: u16| plan.os.binary_search(&o).ok();
     let os = |o: u16| rank(o).map_or(IDENTITY, |k| e.os[k]);
     let inverses: Vec<Mat4> = e.os.iter().map(inverse_rigid).collect();
-    let mg = |group: &ffx_models::format::SkinGroup| product(&os(group.os), &rank(group.os_ref).map_or(IDENTITY, |k| inverses[k]));
+    let mg = |group: &ffx_models::format::SkinGroup| product_single(&os(group.os), &rank(group.os_ref).map_or(IDENTITY, |k| inverses[k]));
+    let skins: Vec<Mat4> = model.groups_position.iter().map(mg).collect();
     let clips: Vec<Mat4> = model.parts_value.iter().map(|p| clip_matrix(&product(&product(&os(p.os), &e.object), camera), screen)).map(|mut c| { for l in &mut c { l[2] *= e.depth_scale; } c }).collect();
-    let pos: Vec<Mat4> = model.groups_position.iter().map(|g| product(&mg(g), clips.get(g.part as usize).unwrap_or(&IDENTITY))).collect();
+    let pos: Vec<Mat4> = model.groups_position.iter().zip(&skins).map(|(g, skin)| product_single(skin, clips.get(g.part as usize).unwrap_or(&IDENTITY))).collect();
     let vivid: Vec<Mat4>;
     let nor: &[Mat4] = match &e.normals { Some(n) => n, None => { vivid = model.groups_normal.iter().map(mg).collect(); &vivid } };
     let mut buffer_value: Vec<Mat4> = Vec::with_capacity(MATRICES_PER_BATCH);
@@ -1829,7 +1836,7 @@ fn write_pose(data_value: &mut Vec<u8>, alignment_value: usize, places: &mut Vec
             buffer_value.clear();
             buffer_value.extend(batch_value.positions.iter().take(MATRICES_PER_BATCH).map(|input| match *input {
                 Input::Group(g) => model.groups_position.get(g as usize)
-                    .map_or(IDENTITY, |g| product(&mg(g), flattened.get(g.part as usize).unwrap_or(&IDENTITY))),
+                    .map_or(IDENTITY, |group| product_single(&skins[g as usize], flattened.get(group.part as usize).unwrap_or(&IDENTITY))),
                 Input::Repos(p) => flattened[p as usize],
             }));
             place.shadow_outside = Frame::of_batch(batch_value, &buffer_value, &e.cloth, e.volume).outside_value != 0;

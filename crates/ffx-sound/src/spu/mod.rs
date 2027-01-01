@@ -139,11 +139,19 @@ pub struct Spu {
     pub reverberation: bool,
     /// Q15 gain chosen by the player for each voice (music, sound effects, voices); not saved.
     pub gains: [i32; 2 * VOICE_PER_CORE],
+    /// Same for the sound of the films.
+    pub film_gain: i32,
+    /// Voices of the music, one bit each.
+    pub music: u64,
+    /// The music is mixed apart (see `Driver::music_apart`): `Some(false)` leaves its voices still during this block.
+    pub apart: Option<bool>,
+    /// Echo of the music mixed apart.
+    apart_reverb: [Reverb; 2],
 }
 
 impl Default for Spu {
     fn default() -> Self {
-        Spu { ram: vec![0; RAM_SIZE_VALUE], cores: Default::default(), volumes: Volumes::Reference, reverberation: false, gains: [0x8000; 2 * VOICE_PER_CORE] }
+        Spu { ram: vec![0; RAM_SIZE_VALUE], cores: Default::default(), volumes: Volumes::Reference, reverberation: false, gains: [0x8000; 2 * VOICE_PER_CORE], film_gain: 0x8000, music: 0, apart: None, apart_reverb: Default::default() }
     }
 }
 
@@ -223,25 +231,29 @@ impl Spu {
     }
 
     /// Mixes `output.len()/2` frames (at most `BLOCK`). `iop`: memory read by the ADMA.
+    /// `apart` receives the music alone when `self.apart` says that it plays.
     /// Returns a mask of the cores whose ADMA has crossed a half buffer.
-    pub fn blend_value(&mut self, iop: &[u8], output: &mut [i16]) -> u32 {
+    pub fn blend_value(&mut self, iop: &[u8], output: &mut [i16], apart: &mut [i16]) -> u32 {
         let n = (output.len() / 2).min(BLOCK);
         let mut crossed = 0;
-        let mut ext = [[0i32; BLOCK]; 2];
+        // Two mixes: the whole sound, then the music when it is apart.
+        let mixes = if self.apart == Some(true) { 2 } else { 1 };
+        let mut ext = [[[0i32; BLOCK]; 2]; 2];
         let mut prec = [0i32; BLOCK];
         let mut noise = [0i32; BLOCK];
         let vols = self.volumes;
         for ci in 0..2 {
             let c = &mut self.cores[ci];
-            let mut sec = [[0i32; BLOCK]; 2];
-            let mut eff = [[0i32; BLOCK]; 2];
+            let mut sec = [[[0i32; BLOCK]; 2]; 2];
+            let mut eff = [[[0i32; BLOCK]; 2]; 2];
             if c.non != 0 {
                 noise[..n].iter_mut().for_each(|b| *b = c.noise());
             }
             for i in 0..VOICE_PER_CORE {
                 let bit = 1u32 << i;
                 let mut v = c.voice_value[i];
-                if !v.active {
+                let music = self.apart.is_some() && self.music >> (ci * VOICE_PER_CORE + i) & 1 != 0;
+                if !v.active || music && self.apart == Some(false) {
                     if c.pmon & (bit << 1) != 0 {
                         prec = [0; BLOCK];
                     }
@@ -255,6 +267,7 @@ impl Spu {
                     c.endx |= bit;
                 }
                 c.voice_value[i] = v;
+                let (sec, eff) = (&mut sec[music as usize], &mut eff[music as usize]);
                 let add_value = |bus: &mut [i32; BLOCK], g: i32| {
                     for (d, s) in bus[..n].iter_mut().zip(&mono[..n]) {
                         *d += (s * g) >> 15;
@@ -280,9 +293,17 @@ impl Spu {
             let ev = [vols.input(c.evol[0]), vols.input(c.evol[1])];
             let adma = read_adma(&mut c.adma, iop, n, &mut crossed, ci);
             let effect = self.reverberation && c.active_effects && c.reverb.preset.is_some();
+            for mix in 0..mixes {
+            let (sec, eff, ext) = (&sec[mix], &eff[mix], &mut ext[mix]);
             let mut wet = [[0i32; BLOCK]; 2];
             if effect {
-                c.reverb.process(&eff, &mut wet, n);
+                if mix == 0 {
+                    c.reverb.process(eff, &mut wet, n);
+                } else {
+                    let r = &mut self.apart_reverb[ci];
+                    if r.preset != c.reverb.preset { r.rule(c.reverb.preset); }
+                    r.process(eff, &mut wet, n);
+                }
             }
             let mut out = [[0i32; BLOCK]; 2];
             for side_value in 0..2 {
@@ -292,8 +313,8 @@ impl Spu {
                     if c.mmix & bit_sec != 0 {
                         x += sec[side_value][k];
                     }
-                    if c.mmix & bit_b != 0 {
-                        x += times(adma[side_value][k], bv[side_value]);
+                    if mix == 0 && c.mmix & bit_b != 0 {
+                        x += times(times(adma[side_value][k], self.film_gain), bv[side_value]);
                     }
                     if ci == 1 && c.mmix & bit_a != 0 {
                         x += times(ext[side_value][k], av[side_value]);
@@ -306,13 +327,15 @@ impl Spu {
                 }
             }
             if ci == 0 {
-                ext = out;
+                *ext = out;
             } else {
+                let output = if mix == 0 { &mut *output } else { &mut *apart };
                 for k in 0..n {
                     for side_value in 0..2 {
                         output[2 * k + side_value] = out[side_value][k].clamp(-32768, 32767) as i16;
                     }
                 }
+            }
             }
         }
         crossed

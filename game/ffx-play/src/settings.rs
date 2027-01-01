@@ -3,7 +3,7 @@ use ffx_assets::language_pack::{self, Language};
 use crate::{launcher::font, ui_text::{self, pick}};
 use ffx_engine::{map::Image, sharp_font::{self, NAMES}};
 use ps2_rt::{frame_pacing::SPEED, frontend::{BTN_BOTTOM, BTN_SQUARE, BTN_CROSS, BTN_RIGHT, BTN_LEFT, BTN_TOP, BTN_L1, BTN_L2, BTN_L3, BTN_R1, BTN_R2, BTN_R3, BTN_ROUND, BTN_SELECT, BTN_START, BTN_TRIANGLE}};
-use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex};
+use std::sync::{atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, Mutex};
 
 /// Player choices. `aniso`: 1 = original filter.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,10 +19,10 @@ pub const QUICK_LOAD: usize = 1;
 
 /// Optional aids: they change the game's rules. `encounters` and `speed` in percent.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Mods { pub encounters: u16, pub sensor: bool, pub ap_all: bool, /** Multipliers in percent: damage dealt, resistance of the party, AP earned, strength of the enemies. */ pub damage: u16, pub defense: u16, pub ap: u16, pub enemies: u16, /** Resistance of the enemies: their HP do not change, they lose less at each hit. */ pub enemy_hp: u16, /** The main characters always wear their detailed model. */ pub detailed: bool, /** Cross held during a cutscene: it scrolls without a picture. */ pub skip_value: bool, /** Speed triggered by `buttons_value`. */ pub speed: u16, /** Buttons to hold together. */ pub buttons_value: u16, /** Gil won in battle, in percent. */ pub gil: u16, /** In the order of `ffx_rewritten::mods::Cheat`. */ pub cheats: [bool; 9] }
+pub struct Mods { pub encounters: u16, pub sensor: bool, pub ap_all: bool, /** Multipliers in percent: damage dealt, resistance of the party, AP earned, strength of the enemies. */ pub damage: u16, pub defense: u16, pub ap: u16, pub enemies: u16, /** Resistance of the enemies: their HP do not change, they lose less at each hit. */ pub enemy_hp: u16, /** The main characters always wear their detailed model. */ pub detailed: bool, /** Cross held during a cutscene: it scrolls without a picture. */ pub skip_value: bool, /** Speed triggered by `buttons_value`. */ pub speed: u16, /** Meanwhile: music at its own speed, sound effects and voices cut. */ pub fast_music: bool, pub fast_cut: bool, /** Buttons to hold together. */ pub buttons_value: u16, /** Gil won in battle, in percent. */ pub gil: u16, /** In the order of `ffx_rewritten::mods::Cheat`. */ pub cheats: [bool; 9] }
 
 impl Mods {
-    pub const NONE: Mods = Mods { encounters: 100, sensor: false, ap_all: false, damage: 100, defense: 100, ap: 100, enemies: 100, enemy_hp: 100, detailed: false, skip_value: false, speed: 100, buttons_value: BTN_SQUARE | BTN_R2, gil: 100, cheats: [false; 9] };
+    pub const NONE: Mods = Mods { encounters: 100, sensor: false, ap_all: false, damage: 100, defense: 100, ap: 100, enemies: 100, enemy_hp: 100, detailed: false, skip_value: false, speed: 100, fast_music: true, fast_cut: false, buttons_value: BTN_SQUARE | BTN_R2, gil: 100, cheats: [false; 9] };
     /// Names in the settings file.
     const CHEATS: [&'static str; 9] = ["cheat_invincible", "cheat_magic", "cheat_overdrive", "cheat_rare_items", "cheat_lightning", "cheat_butterflies", "cheat_race", "cheat_blitzball", "cheat_al_bhed"];
     pub const ENCOUNTERS: [u16; 4] = [100, 50, 0, 200];
@@ -42,9 +42,16 @@ impl Mods {
     }
 }
 
-/// Rows of the internal picture; the first is that of the console (512 x 416, non-square pixels), the others those of the
-/// current screens.
+/// Rows of the internal picture; the first is that of the console (512 x 416, non-square pixels), the others the
+/// usual ones. The menu offers those that suit the screen: see `resolutions`.
 pub const RESOLUTIONS: [u16; 6] = [416, 480, 720, 1080, 1440, 2160];
+const LINES_MAX: u32 = 4320;
+/// Width and height of the player's screen; 0: unknown.
+pub static SCREEN: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+/// Widest picture the graphics chip takes.
+pub static WIDEST: AtomicU32 = AtomicU32::new(8192);
+/// Notches that FSR enlarges from.
+const FSR_FROM: [u16; 5] = [416, 480, 720, 1080, 1440];
 
 /// Size of the internal picture for `lines_value`, in 4/3 or in 16/9.
 pub fn size_value(wide_value: bool, lines_value: u16) -> [u32; 2] {
@@ -52,9 +59,36 @@ pub fn size_value(wide_value: bool, lines_value: u16) -> [u32; 2] {
     [match (lines_value, wide_value) { (416, false) => 512, (416, true) => ffx_engine::WIDTH_169, (480, true) => 854, (_, false) => h * 4 / 3, _ => h * 16 / 9 }, h]
 }
 
+/// Rows that fill a screen of this size exactly with a picture of this format.
+fn native([l, h]: [u32; 2], wide_value: bool) -> u32 { h.min(if wide_value { l * 9 / 16 } else { l * 3 / 4 }) }
+
+/// Rows of the player's screen for this format, if it is known.
+pub fn screen_lines(wide_value: bool) -> Option<u16> {
+    let n = native([0, 1].map(|k| SCREEN[k].load(Relaxed)), wide_value);
+    (n >= 416).then_some(n.min(LINES_MAX) as u16)
+}
+
+/// Resolutions offered: that of the screen (`own`), the usual ones below it and, unless `bare`, up to twice as fine, which
+/// smooths the edges. `now`: the one in use stays in the list.
+pub fn resolutions(own: Option<u16>, now: u16, bare: bool) -> Vec<u16> {
+    let Some(own) = own else { return if bare { RESOLUTIONS[..3].to_vec() } else { RESOLUTIONS.to_vec() } };
+    let top = if bare { own } else { own.saturating_mul(2).min(LINES_MAX as u16) };
+    // A usual one within a few rows of the screen's own would only be a worse copy of it.
+    let mut all: Vec<u16> = RESOLUTIONS.into_iter().filter(|n| *n <= top && n.abs_diff(own) * 50 > own).chain([own, top, now]).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// Largest number of rows, up to `lines_value`, that the graphics chip can draw.
+pub fn drawable(wide_value: bool, lines_value: u16) -> u16 {
+    let widest = WIDEST.load(Relaxed);
+    if size_value(wide_value, lines_value)[0] <= widest { lines_value } else { (if wide_value { widest * 9 / 16 } else { widest * 3 / 4 }) as u16 }
+}
+
 /// Recorded resolution, or an old multiple of the original picture (1 to 4).
 fn lines_value(v: u32) -> u16 {
-    match v { 0 | 1 => 416, 2 => 720, 3 => 1080, 4 => 1440, _ => RESOLUTIONS.into_iter().rfind(|&n| n as u32 <= v).unwrap_or(416) }
+    match v { 0 | 1 => 416, 2 => 720, 3 => 1080, 4 => 1440, _ => v.clamp(416, LINES_MAX) as u16 }
 }
 
 /// Places of the FPS display (`speed=` in the file).
@@ -85,6 +119,9 @@ pub fn textures_folder() -> std::path::PathBuf {
     })
 }
 
+/// Folder of the player's own `font.ttf`: that of the settings.
+fn font_folder() -> std::path::PathBuf { file_value().parent().map(std::path::Path::to_path_buf).unwrap_or_default() }
+
 impl Choice {
     /// Start: `FFX_NATIVE_SCALE` and `FFX_169`, then the kept choices, which take precedence.
     fn read_data(text_value: &str, mut c: Choice) -> Choice {
@@ -105,7 +142,7 @@ impl Choice {
                 "shadow_strength" => c.shadow.force = v.min(2) as u8,
                 "fsr" => c.fsr = v != 0,
                 "vsync" => c.vsync = v != 0,
-                "font" => c.font_value = (v as usize).min(NAMES.len() - 1) as u8,
+                "font" => c.font_value = if v as usize == sharp_font::PLAYER { sharp_font::PLAYER * sharp_font::player() as usize } else { (v as usize).min(NAMES.len() - 1) } as u8,
                 "font_subtitles" => c.font_scope[0] = v != 0,
                 "font_menus" => c.font_scope[1] = v != 0,
                 "font_icons" => c.font_scope[2] = v != 0,
@@ -133,6 +170,8 @@ impl Choice {
                 "mod_enemy_hp" => c.mods.enemy_hp = Mods::ENEMY_HP.into_iter().find(|&n| n as u32 == v).unwrap_or(100),
                 "mod_skip" => c.mods.skip_value = v != 0,
                 "mod_speed" => c.mods.speed = Mods::SPEEDS.into_iter().find(|&n| n as u32 == v).unwrap_or(100),
+                "mod_speed_music" => c.mods.fast_music = v != 0,
+                "mod_speed_cut" => c.mods.fast_cut = v != 0,
                 "mod_buttons" => c.mods.buttons_value = Some(v as u16 & Mods::ALLOWED).filter(|&t| t != 0).unwrap_or(Mods::NONE.buttons_value),
                 "full_screen" => c.full_screen = v != 0,
                 "menu_hint" => c.menu_hint = v != 0,
@@ -144,14 +183,14 @@ impl Choice {
         c
     }
     /// Scene rows: the chosen resolution, or the notch below that FSR enlarges.
-    pub fn lines_scene(&self) -> u16 { if self.fsr { RESOLUTIONS.into_iter().rfind(|&n| n < self.lines_value).unwrap_or(self.lines_value) } else { self.lines_value } }
+    pub fn lines_scene(&self) -> u16 { if self.fsr { FSR_FROM.into_iter().rfind(|&n| n < self.lines_value).unwrap_or(self.lines_value) } else { self.lines_value } }
     /// Smooth pictures requested; none when the game is accelerated.
     pub fn pace_smooth(&self) -> u32 { if SPEED.load(Relaxed) > 100 { 0 } else { self.smooth_value as u32 } }
     fn text_value(&self) -> String {
         let m = &self.mods;
         format!("resolution={}\nfull_screen={}\nwidescreen={}\nantialias={}\nanisotropy={}\nhd_textures={}\nshadows={}\nfsr={}\nfps_counter={}\nmenu_hint={}\ncheck_updates={}\nfont={}\nframe_rate={}\nvsync={}\njapanese_voices={}\nlanguage={}\n", self.lines_value, self.full_screen as u8, self.wide_value as u8, self.smooth as u8, self.aniso, self.hd as u8, self.shadows_value as u8, self.fsr as u8, self.fps, self.menu_hint as u8, self.updates as u8, self.font_value, self.smooth_value, self.vsync as u8, self.japanese_value as u8, self.language) + &std::iter::zip(VOLUMES, self.volumes).map(|(n, v)| format!("{n}={v}\n")).collect::<String>()
             + &format!("shadows_on_characters={}\nshadows_by_characters={}\nshadows_by_scenery={}\nshadow_strength={}\n", self.shadow.on_characters as u8, self.shadow.of_characters as u8, self.shadow.of_scenery as u8, self.shadow.force)
-            + &format!("mod_encounters={}\nmod_sensor={}\nmod_ap_all={}\nmod_detailed={}\nmod_skip={}\nmod_speed={}\nmod_buttons={}\nmod_damage={}\nmod_defense={}\nmod_ap={}\nmod_enemies={}\nmod_enemy_hp={}\n", m.encounters, m.sensor as u8, m.ap_all as u8, m.detailed as u8, m.skip_value as u8, m.speed, m.buttons_value, m.damage, m.defense, m.ap, m.enemies, m.enemy_hp)
+            + &format!("mod_encounters={}\nmod_sensor={}\nmod_ap_all={}\nmod_detailed={}\nmod_skip={}\nmod_speed={}\nmod_speed_music={}\nmod_speed_cut={}\nmod_buttons={}\nmod_damage={}\nmod_defense={}\nmod_ap={}\nmod_enemies={}\nmod_enemy_hp={}\n", m.encounters, m.sensor as u8, m.ap_all as u8, m.detailed as u8, m.skip_value as u8, m.speed, m.fast_music as u8, m.fast_cut as u8, m.buttons_value, m.damage, m.defense, m.ap, m.enemies, m.enemy_hp)
             + &std::iter::zip(SHORTCUTS, self.shortcuts).filter(|s| s.1 != 0).map(|(n, b)| format!("shortcut_{n}={b}\n")).collect::<String>()
             + &format!("news_seen={}\ncheat_gil={}\n", self.seen, m.gil) + &std::iter::zip(Mods::CHEATS, m.cheats).map(|(n, v)| format!("{n}={}\n", v as u8)).collect::<String>()
             + &format!("font_subtitles={}\nfont_menus={}\nfont_icons={}\n", self.font_scope[0] as u8, self.font_scope[1] as u8, self.font_scope[2] as u8)
@@ -173,6 +212,7 @@ pub fn languages() -> &'static (Option<Language>, Vec<Language>) {
 /// Choices in force.
 pub fn choice() -> Choice {
     *CHOICE.lock().unwrap().get_or_insert_with(|| {
+        sharp_font::load_player(&font_folder());
         let depart = Choice { lines_value: lines_value(std::env::var("FFX_NATIVE_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1)), wide_value: *ps2_rt::FFX_169, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], shortcuts: [0; SHORTCUTS.len()], smooth_value: 0, vsync: false, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 };
         let c = { crate::earlier::carry_over(&file_value(), &crate::save_states::folder()); std::fs::read_to_string(file_value()) }.map_or(Choice { seen: crate::news::CURRENT, ..depart }, |t| Choice::read_data(&t, depart));
         apply(&c);
@@ -193,6 +233,8 @@ fn apply(c: &Choice) {
     mods::AP_FOR_ALL.store(c.mods.ap_all, Relaxed);
     for (place, percent) in [(&mods::DAMAGE, c.mods.damage), (&mods::DEFENSE, c.mods.defense), (&mods::AP, c.mods.ap), (&mods::ENEMIES, c.mods.enemies), (&mods::ENEMY_HP, c.mods.enemy_hp), (&mods::GIL, c.mods.gil)] { place.store(percent, Relaxed); }
     for (place, on) in std::iter::zip(&mods::CHEATS, c.mods.cheats) { place.store(on, Relaxed); }
+    ps2_rt::iop::native_sound::FAST_MUSIC_NORMAL.store(c.mods.fast_music, Relaxed);
+    ps2_rt::iop::native_sound::FAST_EFFECTS_CUT.store(c.mods.fast_cut, Relaxed);
     SPEED.store(if SPEEDS_UP.load(Relaxed) { c.mods.speed } else { 100 }, Relaxed);
     // The game must no longer discard what goes beyond the old 4:3 frame.
     ps2_rt::FFX_169_FIX.rule(c.wide_value);
@@ -394,19 +436,29 @@ mod tests {
     }
 
     #[test]
+    fn resolutions_follow_the_screen() {
+        assert_eq!([([1280, 960], false), ([1920, 1080], true), ([1280, 960], true), ([3200, 1440], true)].map(|(s, w)| native(s, w)), [960, 1080, 720, 1440]);
+        assert_eq!(resolutions(Some(960), 720, false), [416, 480, 720, 960, 1080, 1440, 1920]);
+        assert_eq!(resolutions(Some(1080), 1080, false), [416, 480, 720, 1080, 1440, 2160]);
+        assert_eq!(resolutions(Some(1440), 1000, false), [416, 480, 720, 1000, 1080, 1440, 2160, 2880]);
+        assert_eq!((resolutions(Some(720), 720, true), resolutions(None, 720, true)), (vec![416, 480, 720], vec![416, 480, 720]));
+        assert_eq!(resolutions(None, 720, false), RESOLUTIONS);
+    }
+
+    #[test]
     fn choice_guards_and_reread() {
         let d = Choice { lines_value: 416, wide_value: false, smooth: false, full_screen: false, aniso: 1, fps: 0, menu_hint: true, updates: true, font_value: 0, font_scope: [true; 3], shortcuts: [0; SHORTCUTS.len()], smooth_value: 0, vsync: false, volumes: [100; 4], japanese_value: false, language: 0, hd: false, shadows_value: false, shadow: Default::default(), fsr: false, mods: Mods::NONE, seen: 0 };
-        let c = Choice { lines_value: 1080, wide_value: true, smooth: true, full_screen: true, aniso: 8, fps: 4, menu_hint: false, updates: false, font_value: 8, font_scope: [false, true, false], shortcuts: [0; SHORTCUTS.len()], smooth_value: 144, vsync: true, volumes: [0, 50, 100, 10], japanese_value: true, language: 3, hd: true, shadows_value: true, shadow: ffx_engine::shadows::Choice { on_characters: true, of_characters: false, of_scenery: false, force: 2 }, fsr: true, mods: Mods { encounters: 0, sensor: true, ap_all: true, damage: 150, defense: 200, ap: 1000, enemies: 50, enemy_hp: 500, detailed: true, skip_value: true, speed: 200, buttons_value: BTN_L3, gil: 300, cheats: [true, false, true, false, false, true, true, true, true] }, seen: 10303 };
+        let c = Choice { lines_value: 1080, wide_value: true, smooth: true, full_screen: true, aniso: 8, fps: 4, menu_hint: false, updates: false, font_value: 8, font_scope: [false, true, false], shortcuts: [0; SHORTCUTS.len()], smooth_value: 144, vsync: true, volumes: [0, 50, 100, 10], japanese_value: true, language: 3, hd: true, shadows_value: true, shadow: ffx_engine::shadows::Choice { on_characters: true, of_characters: false, of_scenery: false, force: 2 }, fsr: true, mods: Mods { encounters: 0, sensor: true, ap_all: true, damage: 150, defense: 200, ap: 1000, enemies: 50, enemy_hp: 500, detailed: true, skip_value: true, speed: 200, fast_music: false, fast_cut: true, buttons_value: BTN_L3, gil: 300, cheats: [true, false, true, false, false, true, true, true, true] }, seen: 10303 };
         assert_eq!(Choice::read_data(&c.text_value(), d), c);
         // Damaged file: bounds respected, the rest ignored.
-        assert_eq!(Choice::read_data("resolution=99999\nanisotropy=5\nwidescreen=oui\n???", d), Choice { lines_value: 2160, aniso: 4, ..d });
-        for (lu, guard_value) in [(1, 416), (2, 720), (4, 1440), (99, 416), (720, 720), (1079, 720)] { assert_eq!(Choice::read_data(&format!("resolution={lu}"), d).lines_value, guard_value); }
-        assert_eq!([(false, 416), (true, 416), (false, 480), (true, 480), (false, 1080), (true, 720), (true, 1080), (true, 2160)].map(|(g, l)| size_value(g, l)),
-            [[512, 416], [684, 416], [640, 480], [854, 480], [1440, 1080], [1280, 720], [1920, 1080], [3840, 2160]]);
+        assert_eq!(Choice::read_data("resolution=99999\nanisotropy=5\nwidescreen=oui\n???", d), Choice { lines_value: 4320, aniso: 4, ..d });
+        for (lu, guard_value) in [(1, 416), (2, 720), (4, 1440), (99, 416), (720, 720), (960, 960), (1200, 1200)] { assert_eq!(Choice::read_data(&format!("resolution={lu}"), d).lines_value, guard_value); }
+        assert_eq!([(false, 416), (true, 416), (false, 480), (true, 480), (false, 1080), (true, 720), (true, 1080), (true, 2160), (false, 960), (false, 1920)].map(|(g, l)| size_value(g, l)),
+            [[512, 416], [684, 416], [640, 480], [854, 480], [1440, 1080], [1280, 720], [1920, 1080], [3840, 2160], [1280, 960], [2560, 1920]]);
         let old = Choice::read_data("mod_enemies=200", d).mods;
         assert_eq!((old.enemies, old.enemy_hp), (200, 200));
         assert_eq!(Choice::read_data("mod_speed=0\nmod_damage=7\nmod_enemies=1000\nmod_encounters=7\nmod_buttons=9", d), d);
-        assert_eq!([(720, false), (720, true), (1080, true), (416, true)].map(|(lines_value, fsr)| Choice { lines_value, fsr, ..d }.lines_scene()), [720, 480, 720, 416]);
+        assert_eq!([(720, false), (720, true), (1080, true), (416, true), (960, true), (2160, true)].map(|(lines_value, fsr)| Choice { lines_value, fsr, ..d }.lines_scene()), [720, 480, 720, 416, 720, 1440]);
         assert_eq!(Choice::read_data("fps_counter=9", d).fps, 4);
         assert_eq!(["frame_rate=60", "frame_rate=144", "frame_rate=60\nvsync=0", "frame_rate=1000\nvsync=1"].map(|t| Choice::read_data(t, d).vsync), [true, false, false, true]);
         for (lu, guard_value) in [(20, 0), (30, 30), (60, 60), (143, 120), (200, 1000), (1000, 1000)] { assert_eq!(Choice::read_data(&format!("frame_rate={lu}"), d).smooth_value, guard_value); }

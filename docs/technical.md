@@ -37,6 +37,7 @@ About 5 GB of free disk space and preferably 8 GB of memory are needed.
 | `states/` | save states |
 | `language-*.bin`, `japanese-voices.bin` | texts and voices taken from your other discs: never share them |
 | `textures/` | texture packs |
+| `font.ttf`, `font-numbers.ttf` | a font of your own (optional) |
 
 On a FAT32 card, the disc image is cut in parts: `game.iso.001`, `game.iso.002`... (OpenFayth Setup does it).
 
@@ -82,6 +83,9 @@ The Japanese voices come from the 2001 Japanese disc (`SLPS-25050`).
 
 ## Options in detail
 
+- **A font of your own**: put a `font.ttf` (or `.otf`) next to `settings.txt` and start the game again: **Your own** appears in the
+  list of text fonts. Add a `font-numbers.ttf` to draw the damage digits with another one. Letters the font lacks keep another drawing.
+  On Android that folder is `Android/data/org.openfayth.game/files`.
 - **PCSX2 texture packs**: put a pack made for PCSX2 in a `textures/` folder next to the program (or set
   `FFX_TEXTURES`) and turn on **HD textures**. PC only. Packs are not included, and support for pictures other than the
   3D scenery has not been tried with a real pack.

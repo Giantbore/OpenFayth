@@ -73,6 +73,12 @@ adapted from it.
 Texture names are computed the way PCSX2 does (GPL-3.0+), so that packs made for it can be used. The hash is XXH3, by
 Yann Collet, through the `twox-hash` library. No pack is included.
 
+## Contributions by pull request
+
+- **ramboCoder965**: the Help pages of the main menu (#19).
+- **Giantbore**: the game and its saves on the SD card of an Android device (#22).
+- **electrocerdeira**: processor and memory use on Mac (from #15).
+
 ## Fonts
 
 | Font | Licence | Text |

@@ -6,6 +6,7 @@ pub use ffx_packs;
 pub mod battle_lines;
 pub mod battle_ui;
 pub mod effects;
+mod gpu_times;
 pub mod half_effects;
 pub mod enlarge;
 pub mod map_effects;
@@ -13,6 +14,7 @@ pub mod smooth_motion;
 pub mod backdrops;
 pub mod widescreen;
 pub mod interface;
+pub mod help_pages;
 pub mod interface_text;
 pub mod mdc;
 pub mod menus;
@@ -139,6 +141,11 @@ pub struct Engine {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub file: wgpu::Queue,
+    /// Opaque scenery from the nearest to the farthest. Useless on a PowerVR, which finds the visible pixels by itself: there the
+    /// fewest calls win.
+    pub(crate) near_first: bool,
+    /// Trials: time spent by the card on each part of a picture.
+    times: Option<gpu_times::GpuTimes>,
     pub name_value: String,
     view_value: wgpu::Buffer,
     pub link_view: wgpu::BindGroup,
@@ -159,6 +166,34 @@ pub struct Engine {
 pub fn bytes_value<T: Copy>(v: &[T]) -> &[u8] {
     // `repr(C)` types without padding only (Vertex, f32, u32).
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+}
+
+/// GPU buffer filled once, from any thread that may use the device.
+pub(crate) fn upload_buffer<T: Copy>(device: &wgpu::Device, file: &wgpu::Queue, v: &[T], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    let b = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (std::mem::size_of_val(v) as u64).max(4), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    file.write_buffer(&b, 0, bytes_value(v));
+    b
+}
+
+fn levels_count(i: &map::Image, reduced: bool) -> u32 { if reduced { i.width_value.max(i.height_value).max(1).ilog2() + 1 } else { 1 } }
+
+/// RGBA8 texture of an image, with its reduced levels if `reduced` (made here when `done_value` is empty).
+pub(crate) fn upload_image(device: &wgpu::Device, file: &wgpu::Queue, i: &map::Image, done_value: &[(Vec<u8>, [u32; 2])], reduced: bool) -> wgpu::Texture {
+    // Video screens are also the target of the conversion pass (video_scene).
+    let target_value = if i.key_value.est_film() { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::empty() };
+    let size_value = wgpu::Extent3d { width: i.width_value, height: i.height_value, depth_or_array_layers: 1 };
+    let levels_value = levels_count(i, reduced);
+    let t = device.create_texture(&wgpu::TextureDescriptor { label: None, size: size_value, mip_level_count: levels_value, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | target_value, view_formats: &[] });
+    file.write_texture(t.as_image_copy(), &i.rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * i.width_value), rows_per_image: None }, size_value);
+    let computed;
+    let done_value = if levels_value > 1 && done_value.is_empty() { computed = reductions(i); &computed[..] } else { done_value };
+    for (n, (bytes_value, [l, h])) in (1..levels_value).zip(done_value) {
+        let (l, h) = (*l, *h);
+        file.write_texture(wgpu::TexelCopyTextureInfo { mip_level: n, ..t.as_image_copy() }, bytes_value,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * l), rows_per_image: None }, wgpu::Extent3d { width: l, height: h, depth_or_array_layers: 1 });
+    }
+    t
 }
 
 /// Waits for a future wgpu (always ready immediately on native).
@@ -304,6 +339,8 @@ impl Engine {
         let limits_value = wgpu::Limits { max_color_attachments: 1, ..wgpu::Limits::downlevel_webgl2_defaults().using_resolution(map_value.limits()) };
         // Compressed images of the texture packs: PC maps only.
         let compressed = map_value.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
+        let timed = gpu_times::wanted() && map_value.features().contains(gpu_times::FEATURES);
+        let compressed = if timed { compressed | gpu_times::FEATURES } else { compressed };
         let (device, file) = wait(map_value.request_device(&wgpu::DeviceDescriptor { required_limits: limits_value, required_features: compressed, ..Default::default() }, None))
             .map_err(|e| e.to_string())?;
         let plan_view = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[wgpu::BindGroupLayoutEntry {
@@ -348,15 +385,11 @@ impl Engine {
             })
         };
         let tubes = [Blend::Opaque, Blend::Alpha, Blend::Additive].map(|m| [tube(m, false), tube(m, true)]);
-        Ok(Engine { background: Default::default(), current_view: Default::default(), sent_view: [0; 40].into(), adapter: map_value, device, file, name_value, view_value, link_view, plan_view, plan_image, filters, filters_hd, filters_calm, ends: Default::default(), tubes })
+        Ok(Engine { times: timed.then(|| gpu_times::GpuTimes::new(&device)), background: Default::default(), current_view: Default::default(), sent_view: [0; 40].into(), adapter: map_value, device, file, near_first: !name_value.contains("PowerVR"), name_value, view_value, link_view, plan_view, plan_image, filters, filters_hd, filters_calm, ends: Default::default(), tubes })
     }
 
     /// GPU buffer filled once.
-    pub fn buffer_value<T: Copy>(&self, v: &[T], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (std::mem::size_of_val(v) as u64).max(4), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        self.file.write_buffer(&b, 0, bytes_value(v));
-        b
-    }
+    pub fn buffer_value<T: Copy>(&self, v: &[T], usage: wgpu::BufferUsages) -> wgpu::Buffer { upload_buffer(&self.device, &self.file, v, usage) }
 
     /// Sends an RGBA8 image to the GPU; one link per edge combination (see `Group::edges`), in group 1 of the shaders.
     pub fn send_image(&self, i: &map::Image) -> [wgpu::BindGroup; 4] { self.send_image_kept(i).1 }
@@ -376,22 +409,15 @@ impl Engine {
     pub(crate) fn send_image_calm(&self, i: &map::Image) -> [wgpu::BindGroup; 4] { self.send_image_filtered(i, &[], Some(self.ends.lock().unwrap().clone().unwrap_or_else(|| self.filters_calm.clone()))).1 }
 
     fn send_image_filtered(&self, i: &map::Image, done_value: &[(Vec<u8>, [u32; 2])], ends: Option<[wgpu::Sampler; 4]>) -> (wgpu::Texture, [wgpu::BindGroup; 4]) {
-        // Video screens are also the target of the conversion pass (video_scene).
-        let target_value = if i.key_value.est_film() { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::empty() };
-        let size_value = wgpu::Extent3d { width: i.width_value, height: i.height_value, depth_or_array_layers: 1 };
-        let levels_value = if ends.is_some() { i.width_value.max(i.height_value).max(1).ilog2() + 1 } else { 1 };
-        let t = self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: size_value, mip_level_count: levels_value, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | target_value, view_formats: &[] });
-        self.file.write_texture(t.as_image_copy(), &i.rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * i.width_value), rows_per_image: None }, size_value);
-        let computed;
-        let done_value = if levels_value > 1 && done_value.is_empty() { computed = reductions(i); &computed[..] } else { done_value };
-        for (n, (bytes_value, [l, h])) in (1..levels_value).zip(done_value) {
-            let (l, h) = (*l, *h);
-            self.file.write_texture(wgpu::TexelCopyTextureInfo { mip_level: n, ..t.as_image_copy() }, bytes_value,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * l), rows_per_image: None }, wgpu::Extent3d { width: l, height: h, depth_or_array_layers: 1 });
-        }
+        let t = upload_image(&self.device, &self.file, i, done_value, ends.is_some());
         let links = self.links_with(&t.create_view(&Default::default()), ends.as_ref().unwrap_or(&self.filters));
         (t, links)
+    }
+
+    /// Links of a texture sent ahead (`upload_image`); `None` if the player's filter now asks for other reduced levels.
+    pub(crate) fn links_ahead(&self, i: &map::Image, t: &wgpu::Texture) -> Option<[wgpu::BindGroup; 4]> {
+        let ends = self.ends.lock().unwrap().clone();
+        (t.mip_level_count() == levels_count(i, ends.is_some())).then(|| self.links_with(&t.create_view(&Default::default()), ends.as_ref().unwrap_or(&self.filters)))
     }
 
     /// Can this engine show texture packs? Always: chips without BC get a decoded copy.

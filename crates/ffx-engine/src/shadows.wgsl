@@ -168,6 +168,26 @@ fn facing(c: vec3<f32>, across: vec3<f32>) -> Surface {
 fn mask_at(q: vec2<i32>) -> f32 { return textureSampleLevel(dark_mask, nearest, (vec2<f32>(q) + 0.5) / vec2<f32>(textureDimensions(dark_mask)), 0.0).r; }
 fn away(d: f32) -> f32 { return r.z.y / (d - r.z.x); }
 
+// Is there any shadow in a square of 16x16 points of the mask, or close enough to be read from its pixels?
+@fragment fn tiles(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(dark_mask));
+    let first = floor(position.xy) * 16.0 - 1.0;
+    var most = vec4<f32>(0.0);
+    for (var i = 0; i < 100; i++) { most = max(most, textureGather(0, dark_mask, nearest, (first + vec2<f32>(f32(i % 10), f32(i / 10)) * 2.0) / size)); }
+    return vec4<f32>(select(0.0, 1.0, any(most > vec4<f32>(0.0))));
+}
+
+@group(2) @binding(0) var tile_dark: texture_2d<f32>;
+// The corners of one tile; all in one place, so nothing drawn, if it has no shadow.
+@vertex fn tile(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> @builtin(position) vec4<f32> {
+    let across = textureDimensions(tile_dark).x;
+    let t = vec2<u32>(n % across, n / across);
+    if (textureLoad(tile_dark, vec2<i32>(t), 0).r == 0.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    let corner = vec2<u32>(select(0u, 1u, i == 1u || i == 2u || i == 4u), select(0u, 1u, i == 2u || i >= 4u));
+    let q = vec2<f32>((t + corner) * 16u) * r.z.w / vec2<f32>(textureDimensions(scene));
+    return vec4<f32>(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, 0.0, 1.0);
+}
+
 // Second pass: the nine points of the mask around the pixel, those of the same surface only.
 @fragment fn shadow(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(position.xy);

@@ -28,6 +28,7 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
     static final String EXTRA_SNAPSHOT = "snapshot";
 
     private TouchControls controls;
+    private SaveExport export;
 
     @Override
     protected String[] getLibraries() {
@@ -65,6 +66,11 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
         super.onCreate(savedInstanceState);
         if (mBrokenLibraries) return;
 
+        if (SavesFolder.chosen(this)) {
+            export = new SaveExport(getApplicationContext());
+            export.start();
+        }
+
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams params = getWindow().getAttributes();
@@ -96,7 +102,9 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
     }
 
     private void setEnvironment() {
-        File files = getExternalFilesDir(null);
+        File files = Storage.folder(this);
+        // The card was just removed: the game then says that its disc image is missing.
+        if (files == null) files = getExternalFilesDir(null);
         try {
             String data = files.getAbsolutePath();
             // Relative paths used by the game (logs, shaders, snapshots) belong in the app folder, not "/".
@@ -279,10 +287,100 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
     }
 
     @Override
+    protected void onStop() {
+        if (export != null) export.now();
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
         ((InputManager) getSystemService(Context.INPUT_SERVICE)).unregisterInputDeviceListener(this);
         super.onDestroy();
+        // The game has ended: leave the last copy a moment before the process goes.
+        if (export != null) export.finish(3000);
         // The native code is not meant to run twice in one process.
         System.exit(0);
+    }
+
+    /** Copies the new saves to the chosen folder, once memcard0 has stopped changing. */
+    private static final class SaveExport extends Thread {
+        private static final long PERIOD_MS = 3000;
+
+        private final Context context;
+        private final File card;
+        private boolean asked, ended;
+
+        SaveExport(Context context) {
+            this.context = context;
+            File files = Storage.folder(context);
+            this.card = new File(files != null ? files : context.getExternalFilesDir(null), "memcard0");
+            setDaemon(true);
+        }
+
+        synchronized void now() {
+            asked = true;
+            notifyAll();
+        }
+
+        void finish(long wait) {
+            synchronized (this) {
+                ended = true;
+                notifyAll();
+            }
+            try {
+                join(wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        @Override
+        public void run() {
+            String copied = signature(), seen = copied;
+            boolean failed = false, last = false;
+            while (!last) {
+                boolean at;
+                synchronized (this) {
+                    try {
+                        if (!asked && !ended) wait(PERIOD_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    at = asked || ended;
+                    last = ended;
+                    asked = false;
+                }
+                String current = signature();
+                boolean changed = !current.equals(copied);
+                // At a stop there is no next look to wait for.
+                if (at ? changed || failed : changed && current.equals(seen)) {
+                    SavesFolder.Result result = SavesFolder.sync(context, false);
+                    if (!result.busy) {
+                        copied = current;
+                        failed = result.error != null;
+                    }
+                }
+                seen = current;
+            }
+        }
+
+        /** Names, sizes and dates of the save files. */
+        private String signature() {
+            StringBuilder all = new StringBuilder();
+            File[] saves = card.listFiles();
+            if (saves == null) return "";
+            java.util.Arrays.sort(saves);
+            for (File save : saves) {
+                File[] files = save.listFiles();
+                if (files == null) continue;
+                java.util.Arrays.sort(files);
+                for (File f : files) {
+                    if (f.getName().endsWith(".new")) continue;
+                    all.append(f.getPath()).append(' ').append(f.length()).append(' ')
+                            .append(f.lastModified()).append('\n');
+                }
+            }
+            return all.toString();
+        }
     }
 }

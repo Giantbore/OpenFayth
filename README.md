@@ -113,6 +113,7 @@ not imitated.
 | macOS (Apple chip) | Metal | beta: built and shaders tested on GitHub's Macs, **not played yet**; testers wanted |
 | Linux handheld (ARM64) | OpenGL ES | played by the authors at the game's normal speed |
 | Android (ARM64) | OpenGL ES, Vulkan | experimental, tried by the authors on one phone, with both OpenGL ES and Vulkan |
+| iPhone (iOS) | Metal | separate port by electrocerdeira, kept in [its own repository](https://github.com/electroports/OpenFayth/tree/ios-metal); **not tested by the authors yet** |
 | anything else | | not tested |
 
 ### Licence

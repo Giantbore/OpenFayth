@@ -126,6 +126,11 @@ pub struct Driver {
     pub(crate) mute_value: [u32; 2],
     pub(crate) mode_reverb: i32,
     pub(crate) reverb_stream: bool,
+    /// Volumes of the player, Q15: music, sound effects, spoken voices; not saved.
+    player: [i32; 3],
+    /// Music kept at its own speed while the game goes faster: ticks wanted out of `SHARE`, and the count; not saved.
+    apart: Option<u32>,
+    apart_count: u32,
     pub(crate) counter_tics: u32,
     pub(crate) random_no: u8,
     pub(crate) tics_music: i32,
@@ -210,6 +215,9 @@ impl Driver {
             mute_value: [0; 2],
             mode_reverb: 0,
             reverb_stream: false,
+            player: [0x8000; 3],
+            apart: None,
+            apart_count: 0,
             counter_tics: 0,
             random_no: 0,
             tics_music: 1,
@@ -423,6 +431,9 @@ impl Driver {
         self.advance_sound_effects();
         self.seq_short = 0;
         for s in 0..2 {
+            if self.spu.apart == Some(false) {
+                break;
+            }
             let q = &self.seq[s];
             if q.actives == 0 || s == 0 && q.flags_value & 0x10 != 0 {
                 continue;
@@ -698,32 +709,76 @@ impl Driver {
     }
 
     /// Player volumes, Q15: music, sound effects, spoken voices.
-    pub fn rule_gains(&mut self, [music, sound_effects, voice_value]: [i32; 3]) {
+    pub fn rule_gains(&mut self, gains: [i32; 3]) {
+        self.player = gains;
+        self.sort_voices();
+    }
+
+    /// Sound of the films, Q15.
+    pub fn film_gain(&mut self, gain: i32) {
+        self.spu.film_gain = gain;
+    }
+
+    /// Music apart from the rest, advancing `ticks` times out of [`SHARE`](Self::SHARE) ticks of the sound: the rest may then go
+    /// faster than it. `None`: everything together, as on the console. True if the music has just been taken apart.
+    pub fn music_apart(&mut self, ticks: Option<u32>) -> bool {
+        let begins = ticks.is_some() && self.apart.is_none();
+        self.apart = ticks.map(|t| t.min(Self::SHARE));
+        if ticks.is_none() {
+            self.spu.apart = None;
+        }
+        begins
+    }
+    pub const SHARE: u32 = 24;
+
+    /// Gives each voice the volume of what it plays. A voice left by its track fades as what it was.
+    fn sort_voices(&mut self) {
+        let [music, sound_effects, voice_value] = self.player;
         for i in 0..VOICE_COUNT {
-            self.spu.gains[i] = if self.voice_value[i].track.is_some_and(|p| self.is_music(p)) { music } else { sound_effects };
+            let is = match self.voice_value[i].track {
+                Some(p) => self.is_music(p),
+                None => self.spu.voice_value(i).active && self.spu.music >> i & 1 != 0,
+            };
+            self.spu.music = self.spu.music & !(1 << i) | u64::from(is) << i;
+            self.spu.gains[i] = if is { music } else { sound_effects };
         }
         for k in 0..2 {
             if self.stream_value[k].mask_value != 0 {
                 let v = self.voice_stream(k);
                 let n = 1 + (self.stream_value[k].flags_value & 1) as usize;
-                self.spu.gains[v..(v + n).min(VOICE_COUNT)].fill(voice_value);
+                for i in v..(v + n).min(VOICE_COUNT) {
+                    self.spu.gains[i] = voice_value;
+                    self.spu.music &= !(1 << i);
+                }
             }
         }
     }
 
     /// Advances the sound by `output.len() / 2` samples (interleaved stereo, 48 kHz).
-    pub fn render(&mut self, output: &mut [i16]) {
+    /// `music`: receives the music when it is apart, as much as it has advanced.
+    pub fn render(&mut self, output: &mut [i16], music: &mut Vec<i16>) {
         let mut o = 0;
         let total = output.len() & !1;
         while o < total {
             if self.before_tic == 0 {
+                if let Some(ticks) = self.apart {
+                    self.apart_count += ticks;
+                    let plays = self.apart_count >= Self::SHARE;
+                    if plays { self.apart_count -= Self::SHARE; }
+                    self.spu.apart = Some(plays);
+                }
                 if self.ready {
                     self.tic();
+                    self.sort_voices();
                 }
                 self.before_tic = crate::spu::BLOCK as u32;
             }
             let n = (self.before_tic as usize).min((total - o) / 2);
-            let crossed = self.spu.blend_value(&self.memory, &mut output[o..o + 2 * n]);
+            let mut alone = [0i16; 2 * crate::spu::BLOCK];
+            let crossed = self.spu.blend_value(&self.memory, &mut output[o..o + 2 * n], &mut alone[..2 * n]);
+            if self.spu.apart == Some(true) {
+                music.extend_from_slice(&alone[..2 * n]);
+            }
             if crossed != 0 {
                 self.video_half_buffer(crossed);
                 self.status_send();

@@ -397,6 +397,12 @@ fn dilate(src: &[u8], l: usize, h: usize, radius: f32) -> Vec<u8> {
     out
 }
 
+/// Font that draws `word`: the chosen one, or an embedded one if the player's lacks a letter of it.
+fn letters(number: usize, word: &Word) -> &'static fontdue::Font {
+    let font = if word.kind == Kind::Digit { sharp_font::digits_value(number) } else { sharp_font::font_value(number) };
+    if word.text.chars().all(|c| c == ' ' || font.lookup_glyph_index(c) != 0) { font } else { sharp_font::font_value(1) }
+}
+
 fn mask(font: &fontdue::Font, word: &Word, [l, h]: [usize; 2], shadow: bool) -> Mask {
     let digit = word.kind == Kind::Digit;
     // The whole word is drawn large, then averaged down into the box.
@@ -574,7 +580,7 @@ pub fn image(sheet: &Sheet, pixels: &[u8], colors: &[[u8; 4]]) -> Image {
         let [x0, y0, x1, y1] = r.bounds;
         let size = [(x1 - x0) * SMOOTHNESS, (y1 - y0) * SMOOTHNESS];
         let key = (number, word.text, word.italic, size, r.shadow.is_some(), match word.kind { Kind::Digit => 1, Kind::Banner => 2, _ => 0 });
-        let drawing = MASKS.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(mask(sharp_font::font_value(number), word, size, r.shadow.is_some()))).clone();
+        let drawing = MASKS.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(mask(letters(number, word), word, size, r.shadow.is_some()))).clone();
         // What lies under the new letters.
         match word.kind {
             Kind::Plain | Kind::Digit => paint(&mut rgba, l, [x0, y0, x1 - x0, y1 - y0], &|_, v| {

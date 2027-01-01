@@ -1,6 +1,6 @@
 //! Player menu (SELECT held, or F2): tabs on the left, lines on the right. The game is stopped while it is open; the engine redraws the same
 //! scene behind it at each change.
-use crate::{captures, import_saves, menu_help, news, save_states, self_update, launcher::font, settings::{self, choice, collide, corners, rule, size_value, Choice, Mods, QUICK_LOAD, SHORTCUTS, FRAME_RATES, RESOLUTIONS}, ui_text::{self, pick}};
+use crate::{captures, import_saves, menu_help, news, save_states, self_update, launcher::font, settings::{self, choice, collide, corners, rule, size_value, Choice, Mods, QUICK_LOAD, SHORTCUTS, FRAME_RATES}, ui_text::{self, pick}};
 use ffx_assets::voices;
 use ffx_engine::{map::Image, sharp_font::{self, NAMES}};
 use ps2_rt::frontend::{BTN_BOTTOM, BTN_CROSS, BTN_RIGHT, BTN_LEFT, BTN_TOP, BTN_L1, BTN_R1, BTN_ROUND, BTN_SELECT, BTN_SQUARE, BTN_START};
@@ -40,6 +40,7 @@ impl Group {
             Group::Shadows => vec![Shadows],
             Group::Font => (0..3).map(FontScope).collect(),
             Group::Difficulty => vec![Enemies, EnemyHp, Damage, Defense, Encounters, Sensor],
+            Group::Tempo if choice().mods.speed != 100 => vec![Speed, SpeedMusic, SpeedEffects, Buttons, Skip],
             Group::Tempo => vec![Speed, Buttons, Skip],
             Group::Cheats => [Gil, Ap, ApAll].into_iter().chain((0..Mods::NONE.cheats.len()).map(Cheat)).collect(),
             Group::Sigils => (0..SIGILS).map(Sigil).collect(),
@@ -79,13 +80,15 @@ enum Line {
     State(usize),
     Pcsx2(PathBuf),
     /** Where the font applies. */ FontScope(usize), Resolution, Fsr, Format, Outlines, Shadows, ShadowsOnCharacters, ShadowsCharacters, ShadowsScenery, ShadowsForce, Textures, Pack, Smooth, Vsync, FullScreen, Measurement,
-    FontValue, Fps, MenuHint, Updates,
+    FontValue, Fps, MenuHint, Updates, /** Sound while the game is sped up. */ SpeedMusic, SpeedEffects,
     /// General, music, sound effects, voices.
     Volume(usize),
     LanguageValue,
     /// Language of the game's texts (language packs).
     TextLanguage,
     DetailedModels, Encounters, Sensor, Enemies, EnemyHp, Damage, Defense, Ap, ApAll, Gil, /** Index in `Mods::cheats`. */ Cheat(usize), /** Sigil to give: bit in `mods::SIGILS_OWNED`. */ Sigil(usize), Skip, Speed, Buttons,
+    /// Folder of the memory card.
+    SavesFolder,
     /// Saves of other versions of the game.
     ImportSave,
     /// Page of the captured monsters.
@@ -330,7 +333,9 @@ impl Menu {
             Tab::Interface => {
                 let mut l = vec![TextLanguage, FontValue];
                 if choice().font_value > 0 { l.push(Family(Group::Font)); }
-                l.extend([Fps, MenuHint, Updates, ImportSave]);
+                l.extend([Fps, MenuHint, Updates]);
+                if !cfg!(target_os = "android") { l.push(SavesFolder); }
+                l.push(ImportSave);
                 l
             }
             Tab::Audio => (0..4).map(Volume).chain([LanguageValue]).collect(),
@@ -465,6 +470,7 @@ impl Menu {
             }
             Line::Captures => { self.captures = Some(captures::View::new(&c, VISIBLE)); return NextValue::Redraw; }
             Line::Topic(k) => { self.page = Some(*k); return NextValue::Redraw; }
+            Line::SavesFolder => { if valid { import_saves::choose_folder(); } return NextValue::Redraw; }
             Line::ImportSave => { if valid { import_saves::run(); } return NextValue::Redraw; }
             _ if !valid => return NextValue::NothingValue,
             Line::Buttons => { (self.entry_for, self.entry_value) = (None, Some((false, 0))); return NextValue::Redraw; }
@@ -496,9 +502,9 @@ impl Menu {
         let notch = |i: usize, n: usize| if right { (i + 1) % n } else { (i + n - 1) % n };
         match l {
             Line::Resolution => {
-                // Console: its screen is 720 lines high, more would not be visible.
-                let n = if self.window { RESOLUTIONS.len() } else { 3 };
-                c.lines_value = RESOLUTIONS[notch(RESOLUTIONS.iter().position(|&l| l == c.lines_value).unwrap_or(0).min(n - 1), n)];
+                // Linux handheld: too weak for more than its screen shows.
+                let all = settings::resolutions(settings::screen_lines(c.wide_value), c.lines_value, !self.window && !cfg!(target_os = "android"));
+                c.lines_value = all[notch(all.iter().position(|&l| l == c.lines_value).unwrap_or(0), all.len())];
             }
             Line::Format => c.wide_value = !c.wide_value,
             Line::Outlines => c.smooth = !c.smooth,
@@ -512,7 +518,7 @@ impl Menu {
             Line::Fsr => c.fsr ^= true,
             Line::Vsync => c.vsync ^= true,
             Line::Smooth => c.smooth_value = FRAME_RATES[notch(FRAME_RATES.iter().position(|&n| n == c.smooth_value).unwrap_or(0), FRAME_RATES.len())],
-            Line::FontValue => c.font_value = notch(c.font_value as usize, NAMES.len()) as u8,
+            Line::FontValue => c.font_value = notch(c.font_value as usize, sharp_font::count()) as u8,
             Line::FontScope(i) => c.font_scope[*i] ^= true,
             Line::MenuHint => c.menu_hint = !c.menu_hint,
             Line::Updates => c.updates = !c.updates,
@@ -540,6 +546,8 @@ impl Menu {
             Line::Ap => c.mods.ap = next_in(&Mods::MULTIPLIERS, c.mods.ap, &notch),
             Line::Enemies => c.mods.enemies = next_in(&Mods::ENEMIES, c.mods.enemies, &notch),
             Line::EnemyHp => c.mods.enemy_hp = next_in(&Mods::ENEMY_HP, c.mods.enemy_hp, &notch),
+            Line::SpeedMusic => c.mods.fast_music = !c.mods.fast_music,
+            Line::SpeedEffects => c.mods.fast_cut = !c.mods.fast_cut,
             Line::Skip => c.mods.skip_value = !c.mods.skip_value,
             Line::Speed => c.mods.speed = Mods::SPEEDS[notch(Mods::SPEEDS.iter().position(|&n| n == c.mods.speed).unwrap_or(0), Mods::SPEEDS.len())],
             _ => return false,
@@ -718,7 +726,9 @@ impl Menu {
             Line::Pcsx2(p) => return (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), load().into(),
                 pick(["État de PCSX2 (fichier .p2s du dossier « states »).", "PCSX2 state (.p2s file in the \"states\" folder).", "PCSX2-Stand (.p2s-Datei im Ordner „states“).", "Stato di PCSX2 (file .p2s nella cartella «states»).", "Estado de PCSX2 (archivo .p2s en «states»)."]), false),
             Line::Resolution => (pick(["Résolution", "Resolution", "Auflösung", "Risoluzione", "Resolución"]),
-                { let [l, h] = size_value(c.wide_value, c.lines_value); format!("{l} x {h}{}", if h == 416 { format!(" ({})", original()) } else { String::new() }) },
+                { let [l, h] = size_value(c.wide_value, c.lines_value); let own = settings::screen_lines(c.wide_value).map(u32::from);
+                    let screen = pick(["écran", "screen", "Bildschirm", "schermo", "pantalla"]);
+                    format!("{l} x {h}{}", if h == 416 { format!(" ({})", original()) } else if own == Some(h) { format!(" ({screen})") } else if own == Some(h / 2) && h % 2 == 0 { format!(" ({screen} x2)") } else { String::new() }) },
                 pick(["Plus haute : image plus fine, plus de travail pour la carte graphique.", "Higher: sharper picture, more work for the graphics card.", "Höher: schärferes Bild, mehr Arbeit für die Grafikkarte.", "Più alta: immagine più nitida, più lavoro per la GPU.", "Más alta: imagen más nítida, más trabajo para la GPU."]), true),
             Line::Format => (pick(["Format de l'image", "Aspect ratio", "Bildformat", "Formato immagine", "Formato de imagen"]), if c.wide_value { "16/9".into() } else { format!("4/3 ({})", original()) },
                 pick(["En 16/9, on voit davantage de décor sur les côtés.", "In 16/9, you see more scenery on the sides.", "In 16/9 sieht man an den Seiten mehr Umgebung.", "In 16/9 si vede più scenario ai lati.", "En 16/9 se ve más escenario a los lados."]), true),
@@ -755,8 +765,8 @@ impl Menu {
                 if self.measurement.is_empty() { pick(["Lancer", "Start", "Starten", "Avvia", "Iniciar"]).into() } else { self.measurement.clone() },
                 pick(["Moins d'une minute. Détail dans speed_test.txt.", "Under a minute. Details go to speed_test.txt.", "Unter einer Minute. Details in speed_test.txt.", "Meno di un minuto. Dettagli in speed_test.txt.", "Menos de un minuto. Detalles en speed_test.txt."]), false),
             Line::FontValue => (pick(["Police du texte", "Text font", "Schriftart", "Carattere del testo", "Fuente del texto"]),
-                if c.font_value == 0 { pick(["Origine", "Original", "Original", "Originale", "Original"]) } else { NAMES[c.font_value as usize] }.into(),
-                pick(["Remplace les lettres d'origine par une police nette.", "Replaces the original letters with a sharp font.", "Ersetzt die Originalschrift durch eine scharfe.", "Sostituisce le lettere originali con caratteri nitidi.", "Cambia las letras originales por una fuente nítida."]), true),
+                if c.font_value == 0 { pick(["Origine", "Original", "Original", "Originale", "Original"]) } else if c.font_value as usize == sharp_font::PLAYER { pick(["La vôtre", "Your own", "Eigene", "La tua", "La tuya"]) } else { NAMES[c.font_value as usize] }.into(),
+                pick(["Remplace les lettres d'origine par une police nette. La vôtre : fichier font.ttf à côté de settings.txt.", "Replaces the original letters with a sharp font. Your own: a font.ttf file next to settings.txt.", "Ersetzt die Originalschrift durch eine scharfe. Eigene: Datei font.ttf neben settings.txt.", "Sostituisce le lettere originali. La tua: un file font.ttf accanto a settings.txt.", "Cambia las letras originales. La tuya: un archivo font.ttf junto a settings.txt."]), true),
             Line::FontScope(i) => ([pick(["Sous-titres", "Subtitles", "Untertitel", "Sottotitoli", "Subtítulos"]), pick(["Menus", "Menus", "Menüs", "Menu", "Menús"]), pick(["Icônes et dégâts", "Icons and damage", "Symbole und Schaden", "Icone e danni", "Iconos y daño"])][*i], yes(c.font_scope[*i]),
                 [pick(["Dialogues et vidéos. Non : lettres d'origine.", "Dialogue and videos. No: original letters.", "Dialoge und Videos. Nein: Originalschrift.", "Dialoghi e filmati. No: lettere originali.", "Diálogos y vídeos. No: letras originales."]),
                     pick(["Textes des menus et des combats. Non : lettres d'origine.", "Menu and battle texts. No: original letters.", "Menü- und Kampftexte. Nein: Originalschrift.", "Testi di menu e lotte. No: lettere originali.", "Textos de menús y combates. No: letras originales."]),
@@ -829,6 +839,12 @@ impl Menu {
                 pick(["Maintenir \u{e001} une seconde : écran noir jusqu'à la suite du jeu.", "Hold \u{e001} for one second: black screen until play resumes.", "\u{e001} 1 s halten: schwarzes Bild bis zum Weiterspielen.", "Tieni \u{e001} 1 s: schermo nero fino al gioco.", "Mantén \u{e001} 1 s: pantalla negra hasta seguir jugando."]), true),
             Line::Speed => (pick(["Accélérer le jeu", "Speed up the game", "Spiel beschleunigen", "Accelera il gioco", "Acelerar el juego"]), c.mods.speed_name().into(),
                 pick(["Se déclenche en jeu avec la combinaison ci-dessous.", "Toggled in game with the button combo below.", "Im Spiel mit der Tastenkombination unten.", "Si attiva in gioco con la combinazione qui sotto.", "Se activa jugando con la combinación de abajo."]), true),
+            Line::SpeedMusic => (pick(["– Musique", "– Music", "– Musik", "– Musica", "– Música"]),
+                if c.mods.fast_music { pick(["vitesse normale", "normal speed", "normales Tempo", "velocità normale", "velocidad normal"]) } else { pick(["accélérée", "sped up", "beschleunigt", "accelerata", "acelerada"]) }.into(),
+                pick(["La musique de fond pendant l'accélération.", "The background music while the game is sped up.", "Die Hintergrundmusik während der Beschleunigung.", "La musica di sottofondo durante l'accelerazione.", "La música de fondo durante la aceleración."]), true),
+            Line::SpeedEffects => (pick(["– Bruitages et voix", "– Effects and voices", "– Effekte und Stimmen", "– Effetti e voci", "– Efectos y voces"]),
+                if c.mods.fast_cut { pick(["coupés", "muted", "stumm", "muti", "silenciados"]) } else { pick(["accélérés", "sped up", "beschleunigt", "accelerati", "acelerados"]) }.into(),
+                pick(["Les bruitages, les voix et le son des vidéos pendant l'accélération.", "Sound effects, voices and film sound while the game is sped up.", "Effekte, Stimmen und Filmton während der Beschleunigung.", "Effetti, voci e audio dei filmati durante l'accelerazione.", "Efectos, voces y sonido de vídeos durante la aceleración."]), true),
             Line::Shortcuts => (pick(["Raccourcis", "Shortcuts", "Tastenkürzel", "Scorciatoie", "Atajos"]), format!("{}  \u{25b8}", match c.shortcuts.iter().filter(|b| **b != 0).count() { 0 => String::new(), n => n.to_string() }).trim_start().into(),
                 pick(["Vos propres boutons pour l'action de votre choix.", "Your own buttons for the action of your choice.", "Eigene Tasten für die Aktion deiner Wahl.", "I tuoi tasti per l'azione che vuoi.", "Tus propios botones para la acción que quieras."]), false),
             Line::AddShortcut => (pick(["Ajouter un raccourci", "Add a shortcut", "Tastenkürzel hinzufügen", "Aggiungi una scorciatoia", "Añadir un atajo"]), "+".into(),
@@ -843,6 +859,8 @@ impl Menu {
                 pick(["Un ou plusieurs boutons ensemble, puis relâchez. \u{e00b} : annuler.", "One or more buttons together, then release. \u{e00b}: cancel.", "Tasten gemeinsam drücken, loslassen. \u{e00b}: Abbruch.", "Uno o più tasti insieme, poi rilascia. \u{e00b}: annulla.", "Uno o varios botones y suelta. \u{e00b}: cancelar."]), false),
             Line::Buttons => (combination, c.mods.buttons_name(),
                 self.refused.unwrap_or(pick(["Active ou coupe l'accélération. \u{e001} : choisir d'autres boutons.", "Turns speed-up on or off. \u{e001}: pick other buttons.", "Tempo an/aus. \u{e001}: andere Tasten wählen.", "Attiva o ferma l'accelerazione. \u{e001}: altri tasti.", "Activa o quita la aceleración. \u{e001}: otros botones."])), false),
+            Line::SavesFolder => (pick(["Dossier des sauvegardes", "Save folder", "Ordner für Spielstände", "Cartella dei salvataggi", "Carpeta de partidas"]), import_saves::folder_shown(),
+                import_saves::about_folder(), false),
             Line::ImportSave => (pick(["Importer une sauvegarde", "Import a save", "Spielstand importieren", "Importa un salvataggio", "Importar una partida"]), "\u{25b8}".into(),
                 import_saves::about(), false),
             Line::Captures => (captures::title(), format!("{}  \u{25b8}", captures::summary()), captures::about(), false),

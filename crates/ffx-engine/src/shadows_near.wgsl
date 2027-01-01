@@ -17,6 +17,14 @@ fn greatest(first: vec2<i32>, count: i32) -> f32 {
     }
     return d;
 }
+// The same, four texels per read (absent from OpenGL ES 3.0).
+@fragment fn squares_gather(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let size = vec2<f32>(textureDimensions(source));
+    let first = floor(p.xy) * 8.0 + 1.0;
+    var d = vec4<f32>(0.0);
+    for (var i = 0; i < 16; i++) { d = max(d, textureGather(0, source, nearest, (first + vec2<f32>(f32(i & 3), f32(i >> 2)) * 2.0) / size)); }
+    return max(max(d.x, d.y), max(d.z, d.w));
+}
 @fragment fn squares(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 { return greatest(vec2<i32>(p.xy) * 8, 8); }
 // A blur of 13 texels reaches two squares away; the light version, one.
 @fragment fn around(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 { return greatest(vec2<i32>(p.xy) - 2, 5); }

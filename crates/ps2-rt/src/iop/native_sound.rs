@@ -4,7 +4,7 @@ use super::lle::IopLle;
 use ffx_assets::disc_image::DiscValue;
 use ffx_sound::Driver;
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::{atomic::{AtomicU8, Ordering::Relaxed}, LazyLock};
+use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering::Relaxed}, LazyLock};
 
 /// Stereo samples of one VBlank (48 kHz, 50 Hz).
 const PER_VBL: usize = 2 * 960;
@@ -68,17 +68,36 @@ pub fn resume(lle: &mut IopLle, irx: &[u8]) -> bool {
 /// Player volumes in percent: master, music, sound effects, voices (options menu).
 pub static VOLUMES: [AtomicU8; 4] = [const { AtomicU8::new(100) }; 4];
 
+/// While the game is accelerated: music at its own speed, sound effects and voices cut.
+pub static FAST_MUSIC_NORMAL: AtomicBool = AtomicBool::new(true);
+pub static FAST_EFFECTS_CUT: AtomicBool = AtomicBool::new(false);
+/// Music kept ready for the speakers, in frames: the 180 ms that the rest of the sound waits too, so that the music passes from
+/// one to the other without a hole or a repeat.
+const MUSIC_READY: usize = 8640;
+
 /// One sound VBlank; returns the writes to make in the game's RAM.
 pub fn turn(p: &mut Driver) -> Vec<(usize, Vec<u8>)> {
     let mut pcm = [0i16; PER_VBL];
     // Signed volumes, as the chip: read unsigned, the weakly negative effects came out at full volume.
     p.spu.volumes = ffx_sound::spu::Volumes::Hardware;
-    let [general, rest @ ..] = [0, 1, 2, 3].map(|i| i32::from(VOLUMES[i].load(Relaxed)) * 0x8000 / 100);
+    let fast = crate::frame_pacing::SPEED.load(Relaxed) > 100;
+    let cut = fast && FAST_EFFECTS_CUT.load(Relaxed);
+    // As much music as the speakers have used since: it keeps its speed whatever that of the game.
+    let begins = p.music_apart((fast && FAST_MUSIC_NORMAL.load(Relaxed)).then(|| {
+        let wanted = MUSIC_READY.saturating_sub(crate::sound::music_waiting());
+        (wanted * Driver::SHARE as usize).div_ceil(PER_VBL / 2) as u32
+    }));
+    if begins { crate::sound::push_music(&vec![0; 2 * MUSIC_READY.saturating_sub(crate::sound::music_waiting())]); }
+    let [general, mut rest @ ..] = [0, 1, 2, 3].map(|i| i32::from(VOLUMES[i].load(Relaxed)) * 0x8000 / 100);
+    if cut { rest[1..].fill(0); }
+    p.film_gain(if cut { 0 } else { 0x8000 });
     p.rule_gains(rest);
-    p.render(&mut pcm);
+    let mut music = Vec::new();
+    p.render(&mut pcm, &mut music);
     if general != 0x8000 {
-        pcm.iter_mut().for_each(|s| *s = ((i32::from(*s) * general) >> 15) as i16);
+        pcm.iter_mut().chain(&mut music).for_each(|s| *s = ((i32::from(*s) * general) >> 15) as i16);
     }
+    crate::sound::push_music(&music);
     crate::sound::push_pcm(&pcm);
     writes(p)
 }

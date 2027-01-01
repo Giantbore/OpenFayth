@@ -31,6 +31,12 @@ pub struct State { /** 0: "quick", file of the versions with fixed slots. */ pub
 
 /// The states present, from the most recent to the oldest.
 pub fn list_value() -> Vec<State> {
+    ps2_rt::frontend::finish_saves();
+    present()
+}
+
+/// The same without waiting for a state being written.
+fn present() -> Vec<State> {
     let mut l: Vec<_> = std::fs::read_dir(folder_value()).into_iter().flatten().flatten().filter_map(|e| {
         let (k, m) = (number_value(&e.path())?, e.metadata().ok()?);
         Some((m.modified().ok()?, k, m.len()))
@@ -43,12 +49,13 @@ pub fn list_value() -> Vec<State> {
 pub fn new_value() -> usize {
     static LAST: Mutex<usize> = Mutex::new(0);
     let mut d = LAST.lock().unwrap();
-    *d = list_value().iter().map(|e| e.k).max().unwrap_or(0).max(*d) + 1;
+    *d = present().iter().map(|e| e.k).max().unwrap_or(0).max(*d) + 1;
     *d
 }
 
 /// Deletes a state and its thumbnail.
 pub fn delete_value(k: usize) -> std::io::Result<()> {
+    ps2_rt::frontend::finish_saves(); // or the writer would bring it back
     std::fs::remove_file(file_value(k))?;
     let _ = std::fs::remove_file(view_file(k));
     Ok(())
@@ -162,6 +169,7 @@ static RESUME: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// State to resume on game exit; a PCSX2 state is converted first.
 pub fn choose(p: &Path) -> Result<(), String> {
+    ps2_rt::frontend::finish_saves();
     let ready = if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("p2s")) {
         let s = folder_value().join("pcsx2.tmp");
         p2s_import::convert(p, &s)?;

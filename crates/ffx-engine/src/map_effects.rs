@@ -2,7 +2,7 @@
 //! drawing functions (they advance the scrolling in the work area); only `op1_md_draw` is lost.
 //! ref/ffxdecomp/src/game/particle: particle_26CCE0.c (MdlDraw, MdlTsDraw), particle_28D740.c (Mdl2, MdlTs2, MdlTs3),
 //! particle_27BC40.c (MdlLoopZ), particle_278C40.c (MdlCameraLoop).
-use crate::effects::{scramble, world, packet_model, product, range_faces, Skin, Ram, Sprite, Sorting, M4};
+use crate::effects::{scramble, world, packet_faces, product, range_faces, Skin, Ram, Sprite, Sorting, M4};
 
 const MESH_VALUE: u32 = 0x0026_d3a8;
 const MESH_UV: u32 = 0x0026_d670;
@@ -104,7 +104,7 @@ pub(crate) fn draw_value(r: &Ram, pdt: u32, e: u32, object: u32, def: u32, k: u3
     let matrix_z = (fix && !slice_value).then(|| r.matrix(zone(3)));
     let skin_value = Skin { blend_value, tint, scroll, anime, points: 0, without_dos, double: None, matrix_z, slice_value };
     let before_value = output.len();
-    packet_model(r, r, &matrix, mesh, &skin_value, e as u16, output);
+    packet_faces(r, r, &matrix, mesh, &skin_value, e as u16, output);
     // enable200 (fog) and enable100 (fade); the path that clips the faces ignores them.
     let places = match drawing { MESH_2 => [9, 11], MESH_UV2 | MESH_UV3 => [33, 35], LOOP_Z => [35, 36], LOOP_CAMERA => [39, 40], _ => [0, 0] };
     if !slice_value && places[0] != 0 { scramble(r, &mut output[before_value..], r.u8(key_value + places[0]) != 0, r.u8(key_value + places[1]) != 0, true); }

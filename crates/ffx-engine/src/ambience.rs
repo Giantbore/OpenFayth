@@ -644,20 +644,23 @@ fn mode_palettes(textures: &[u8]) -> u32 {
 /// Applies the current frames of the swap groups to the already decoded images:
 /// the pixels of the GS packet replace the rectangle (x, y, width, height) of the targeted texture
 /// block (dbp), with the palette of the frame (full if 256 colours,
-/// sub-palette csa if 16). Returns the number of modified images.
-/// Images cut by CLAMP (size different from the block) are left as they are:
-/// their match with the rectangle is not rebuilt here.
-pub fn apply_exchanges(ready: &mut MapReady, geometry: &[u8], textures: &[u8], chunks: &ChunksMap, frames: &[u32]) -> usize {
+/// sub-palette csa if 16). Images cut by CLAMP (size different from the block) are left as they are:
+/// their match with the rectangle is not rebuilt here. Returns the targeted images (an index may come twice).
+pub fn apply_exchanges(ready: &mut MapReady, geometry: &[u8], textures: &[u8], chunks: &ChunksMap, frames: &[u32]) -> Vec<usize> {
     let palettes = palettes_block(textures).unwrap_or(&[]);
     let mode = mode_palettes(textures);
-    let mut modified_value = 0usize;
+    let mut changed = Vec::new();
     for (gi, g) in chunks.groups.iter().enumerate() {
         let Some(&f) = frames.get(gi).or_else(|| frames.get(g.id as usize)) else { continue };
         let Some(frame) = g.frames.get(f as usize) else { continue };
-        for (i, r) in ready.images.iter().zip(&mut ready.reduced) { if palette_aimed(i, frame, mode, palettes, geometry).is_some() { r.clear(); } }
-        modified_value += apply_frame(&mut ready.images, frame, mode, palettes, geometry);
+        for (n, i) in ready.images.iter().enumerate() {
+            if palette_aimed(i, frame, mode, palettes, geometry).is_none() { continue; }
+            if let Some(r) = ready.reduced.get_mut(n) { r.clear(); }
+            changed.push(n);
+        }
+        apply_frame(&mut ready.images, frame, mode, palettes, geometry);
     }
-    modified_value
+    changed
 }
 
 /// Start, within the block, of the palette of `image` if the frame targets it (complete pixels and palette), `None` otherwise.
@@ -740,6 +743,8 @@ pub struct SceneryAnime {
     /// For the tubes of the animated groups, created only when loading the maps that have some.
     code: wgpu::ShaderModule,
     plan: wgpu::PipelineLayout,
+    /// Those already made: the next maps use them again, without a pause to compile them.
+    animated: std::sync::Mutex<HashMap<AnimeKey, wgpu::RenderPipeline>>,
     step: usize,
 }
 
@@ -828,6 +833,51 @@ impl SceneryCharge {
     }
 }
 
+/// Scenery of a map sent ahead of the change, piece by piece. Empty: `SceneryAnime::charge` sends everything.
+#[derive(Default)]
+pub struct SceneryAhead {
+    /// In the order of `MapReady::images`; `None`: left to `charge`.
+    textures: Vec<Option<wgpu::Texture>>,
+    /// Vertices, second keys, indices.
+    buffers: Option<(wgpu::Buffer, Option<wgpu::Buffer>, wgpu::Buffer)>,
+}
+
+fn scenery_buffers(device: &wgpu::Device, file: &wgpu::Queue, p: &MapReady) -> (wgpu::Buffer, Option<wgpu::Buffer>, wgpu::Buffer) {
+    (crate::upload_buffer(device, file, &p.vertices, wgpu::BufferUsages::VERTEX),
+        (!p.seconds.is_empty()).then(|| crate::upload_buffer(device, file, &p.seconds, wgpu::BufferUsages::VERTEX)),
+        crate::upload_buffer(device, file, &p.indices, wgpu::BufferUsages::INDEX))
+}
+
+impl SceneryAhead {
+    /// Sends about `budget` bytes of the map; true once nothing is left. `reduced`: the anisotropic filter is on.
+    pub fn step(&mut self, device: &wgpu::Device, file: &wgpu::Queue, p: &mut MapReady, reduced: bool, budget: usize) -> bool {
+        let mut sent = 0;
+        if self.buffers.is_none() {
+            sent = std::mem::size_of_val(&p.vertices[..]) + std::mem::size_of_val(&p.seconds[..]) + std::mem::size_of_val(&p.indices[..]);
+            self.buffers = Some(scenery_buffers(device, file, p));
+        }
+        let packs = crate::ffx_packs::active_value().is_some();
+        while let Some(i) = p.images.get(self.textures.len()) {
+            if sent >= budget { return false; }
+            let n = self.textures.len();
+            // Video screens and pack images are left to `charge`.
+            let left = i.key_value.est_film() || packs && i.name_value.is_some();
+            self.textures.push((!left).then(|| {
+                sent += i.rgba.len();
+                crate::upload_image(device, file, i, p.reduced.get(n).map_or(&[], |r| &r[..]), reduced)
+            }));
+            // The reduced copies are on the card now.
+            if let (false, Some(r)) = (left, p.reduced.get_mut(n)) { *r = Vec::new(); }
+        }
+        true
+    }
+
+    /// Images changed since they were sent: `charge` sends them again.
+    pub fn discard(&mut self, changed: &[usize]) {
+        for &n in changed { if let Some(t) = self.textures.get_mut(n) { *t = None; } }
+    }
+}
+
 impl SceneryAnime {
     pub fn new_value(m: &Engine) -> Result<SceneryAnime, String> {
         let device = &m.device;
@@ -849,15 +899,19 @@ impl SceneryAnime {
         // First index: 1 if the faces seen from behind stay visible.
         let tubes = [false, true].map(|d| VARIANTS.map(|(mel, z)| [false, true].map(|mist| tube(device, &code, &plan, 0, mel, mist, false, d, z))));
         let full_data = [false, true].map(|d| [false, true].map(|mist| tube(device, &code, &plan, 0, Blend::Opaque, mist, true, d, true)));
-        Ok(SceneryAnime { tubes, full_data, plan_object, code, plan, step })
+        Ok(SceneryAnime { tubes, full_data, plan_object, code, plan, animated: Default::default(), step })
     }
 
-    /// Sends vertices, indices, images and the object matrix buffer (once).
-    pub fn charge(&self, m: &Engine, p: &MapReady, state_value: &RenderingState) -> SceneryCharge {
+    /// Sends vertices, indices, images (those not already in `ahead`) and the object matrix buffer (once).
+    pub fn charge(&self, m: &Engine, p: &MapReady, state_value: &RenderingState, ahead: SceneryAhead) -> SceneryCharge {
+        let (vertices, seconds, indices) = ahead.buffers.unwrap_or_else(|| scenery_buffers(&m.device, &m.file, p));
+        let mut sent = ahead.textures.into_iter();
         let mut film = None;
         let hd = m.images_hd(&p.images);
         let images = p.images.iter().zip(hd).enumerate().map(|(n, (i, hd))| {
+            let before = sent.next().flatten();
             if let Some(links) = hd { return links; }
+            if let Some(links) = before.and_then(|t| m.links_ahead(i, &t)) { return links; }
             if !i.key_value.est_film() { return m.send_image_with(i, p.reduced.get(n).map_or(&[], |r| &r[..])).1; }
             let (texture, links) = m.send_image_kept(i);
             film = Some(texture);
@@ -877,15 +931,16 @@ impl SceneryAnime {
         let mut tubes_animes = HashMap::new();
         for g in p.groups.iter().filter(|g| g.anime != 0) {
             let v = variant(g);
-            tubes_animes.entry((g.anime, g.two_faces, v, g.fog)).or_insert_with(|| {
+            let key = (g.anime, g.two_faces, v, g.fog);
+            tubes_animes.entry(key).or_insert_with(|| self.animated.lock().unwrap().entry(key).or_insert_with(|| {
                 tube(&m.device, &self.code, &self.plan, g.anime, VARIANTS[v].0, g.fog, false, g.two_faces, VARIANTS[v].1)
-            });
+            }).clone());
         }
         let charge = SceneryCharge {
-            vertices: m.buffer_value(&p.vertices, wgpu::BufferUsages::VERTEX),
-            seconds: (!p.seconds.is_empty()).then(|| m.buffer_value(&p.seconds, wgpu::BufferUsages::VERTEX)),
+            vertices,
+            seconds,
             tubes_animes,
-            indices: m.buffer_value(&p.indices, wgpu::BufferUsages::INDEX),
+            indices,
             images,
             film,
             groups: p.groups.clone(),
@@ -1001,18 +1056,26 @@ impl SceneryAnime {
             pass.draw_indexed(indices, 0, 0..1);
             n += 1;
         };
-        // Opaques keep the load order (by state); the others follow the game's order.
-        let distance = |g: &Group| {
+        // Opaques: any order gives the same picture; the others follow the game's order.
+        let distance_of = |g: &Group, c: [f32; 3]| {
             let input = if (g.object as usize) < charge.objects { g.object as usize + 1 } else { 0 };
-            let (o, c) = (uniform(input), g.rank.center);
+            let o = uniform(input);
             let read_data = |i: usize| f32::from_bits(u32::from_le_bytes(o[4 * i..4 * i + 4].try_into().unwrap()));
             let world: [f32; 4] = std::array::from_fn(|j| c[0] * read_data(j) + c[1] * read_data(4 + j) + c[2] * read_data(8 + j) + read_data(12 + j));
             (0..4).map(|k| world[k] * clip[k][3]).sum::<f32>()
         };
+        let distance = |g: &Group| distance_of(g, g.rank.center);
+        // Opaque pieces: the nearest first, so that the GPU skips what they hide instead of painting it over (half of the pixels
+        // of a town). By the middle of the piece in depth: a floor under the camera reaches far, it does not come before a wall.
+        let middle = |g: &Group| {
+            let (near, far) = (0..8).map(|k| distance_of(g, std::array::from_fn(|a| if k >> a & 1 == 0 { g.min[a] } else { g.max[a] })))
+                .fold((f32::INFINITY, 0.0f32), |(near, far), w| (near.min(w), far.max(w)));
+            near.max(0.0) + far
+        };
         let mut order: Vec<((u8, f32), &Group)> = charge.groups.iter()
             .filter(|g| guard_value(g) && g.rank.after_characters == after_characters && (g.object == u16::MAX || state_value.visible(g.object)))
             .map(|g| (match (g.blend_value, g.rank) {
-                (Blend::Opaque, _) if !after_characters => (0, 0.0),
+                (Blend::Opaque, r) if !after_characters => (0, if !m.near_first { 0.0 } else if r.background { f32::INFINITY } else { middle(g) }),
                 (_, r) if r.background => (1, 0.0),
                 (_, r) if r.last_data => (3, 0.0),
                 _ => (2, -distance(g)),

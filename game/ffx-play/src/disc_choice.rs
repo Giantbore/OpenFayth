@@ -51,19 +51,89 @@ pub fn has_window() -> bool {
     !cfg!(target_os = "android") && (found("zenity") || found("kdialog"))
 }
 
-/// Text of the settings file with the new place of the disc image; every other line stays.
-pub fn with_disc(text: &str, disc: &Path) -> String {
-    let line = format!("disc={}", disc.display());
+/// Text of the settings file with the new place of the disc image.
+pub fn with_disc(text: &str, disc: &Path) -> String { with_line(text, "disc", &disc.display().to_string()) }
+
+/// Text of the settings file with `name=value`; every other line stays.
+pub fn with_line(text: &str, name: &str, value: &str) -> String {
+    let line = format!("{name}={value}");
     let mut found = false;
     let mut lines: Vec<&str> = Vec::new();
     for l in text.lines() {
-        if l.trim_start_matches('\u{feff}').split_once('=').is_some_and(|(name, _)| name.trim() == "disc") {
+        if l.trim_start_matches('\u{feff}').split_once('=').is_some_and(|(key, _)| key.trim() == name) {
             if !std::mem::replace(&mut found, true) { lines.push(&line); }
         } else { lines.push(l); }
     }
     if !found { lines.push(&line); }
     lines.join("\n") + "\n"
 }
+
+/// The folder window of the system; `None`: the player gave up, or this system has none.
+#[cfg(windows)]
+pub fn folder(title: &str) -> Option<PathBuf> {
+    use std::{ffi::{c_void, OsString}, os::windows::ffi::OsStringExt as _};
+    /// `BROWSEINFOW`.
+    #[repr(C)]
+    struct Request { owner: *mut c_void, root: *const c_void, name: *mut u16, title: *const u16, flags: u32, callback: *const c_void, parameter: isize, image: i32 }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHBrowseForFolderW(request: *mut Request) -> *mut c_void;
+        fn SHGetPathFromIDListW(list: *const c_void, path: *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
+        fn CoUninitialize();
+        fn CoTaskMemFree(block: *mut c_void);
+    }
+    const APARTMENT_THREADED: u32 = 2;
+    const ONLY_FILE_SYSTEM: u32 = 1;
+    const NEW_STYLE: u32 = 0x40;
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    let mut name = vec![0u16; 260];
+    let mut path = vec![0u16; 1024];
+    let mut request = Request { owner: std::ptr::null_mut(), root: std::ptr::null(), name: name.as_mut_ptr(), title: title.as_ptr(),
+        flags: ONLY_FILE_SYSTEM | NEW_STYLE, callback: std::ptr::null(), parameter: 0, image: 0 };
+    // SAFETY: every pointer is null or stays valid during the calls; the buffers have at least the MAX_PATH characters
+    // that these functions write. The list is freed once, and COM closed only if it was opened here.
+    let found = unsafe {
+        let com = CoInitializeEx(std::ptr::null_mut(), APARTMENT_THREADED);
+        let list = SHBrowseForFolderW(&mut request);
+        let found = !list.is_null() && SHGetPathFromIDListW(list, path.as_mut_ptr()) != 0;
+        if !list.is_null() { CoTaskMemFree(list); }
+        if com >= 0 { CoUninitialize(); }
+        found
+    };
+    if !found { return None; }
+    let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+    Some(PathBuf::from(OsString::from_wide(&path[..n])))
+}
+
+#[cfg(target_os = "macos")]
+pub fn folder(title: &str) -> Option<PathBuf> {
+    let script = "on run argv\nactivate\nPOSIX path of (choose folder with prompt (item 1 of argv))\nend run";
+    let answer = std::process::Command::new("/usr/bin/osascript").args(["-e", script, title]).output().ok()?;
+    let folder = String::from_utf8(answer.stdout).ok()?;
+    let folder = folder.trim_end_matches('\n');
+    // The answer ends with "/".
+    let folder = if folder.len() > 1 { folder.trim_end_matches('/') } else { folder };
+    (answer.status.success() && !folder.is_empty()).then(|| folder.into())
+}
+
+#[cfg(all(unix, not(any(target_os = "android", target_os = "macos"))))]
+pub fn folder(title: &str) -> Option<PathBuf> {
+    let windows: [(&str, &[&str]); 2] = [("zenity", &["--file-selection", "--directory", "--title", title]), ("kdialog", &["--title", title, "--getexistingdirectory", "."])];
+    for (program, arguments) in windows {
+        let Ok(answer) = std::process::Command::new(program).args(arguments).stderr(std::process::Stdio::null()).output() else { continue };
+        let folder = String::from_utf8(answer.stdout).unwrap_or_default();
+        let folder = folder.trim_end_matches('\n');
+        return (answer.status.success() && !folder.is_empty()).then(|| folder.into());
+    }
+    None
+}
+
+#[cfg(target_os = "android")]
+pub fn folder(_: &str) -> Option<PathBuf> { None }
 
 /// The file window of the system; `discs`: shows the disc images only.
 #[cfg(windows)]
@@ -142,6 +212,7 @@ mod tests {
         assert_eq!(with_disc("\u{feff}disc=old.iso\r\nkeep_logs=1\r\n", disc), "disc=D:\\My games\\é.iso\nkeep_logs=1\n");
         assert_eq!(with_disc("# note\nkeep_logs=0", disc), "# note\nkeep_logs=0\ndisc=D:\\My games\\é.iso\n");
         assert_eq!(with_disc("", disc), "disc=D:\\My games\\é.iso\n");
+        assert_eq!(with_line("disc=a.iso\nsaves=old\n", "saves", "/my saves"), "disc=a.iso\nsaves=/my saves\n");
         #[cfg(not(target_os = "android"))]
         assert_eq!((whole("a/game.iso.001".into()), whole("a/b.iso".into())), ("a/game.iso".into(), "a/b.iso".into()));
     }

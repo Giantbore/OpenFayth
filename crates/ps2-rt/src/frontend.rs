@@ -21,7 +21,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::Ctx;
@@ -660,6 +661,7 @@ pub fn f5_start_vbl(c: &mut Ctx) {
             }
         }
         c.lle_join_up();
+        finish_saves(); // an earlier save may still be writing this file
         match wait_state_front(Duration::from_secs(60)) {
             Some(gs_state) => match c.snapshot_save_front(&path, &gs_state) {
                 Ok(()) => {
@@ -675,12 +677,86 @@ pub fn f5_start_vbl(c: &mut Ctx) {
         }
     } else {
         c.lle_join_up();
-        let issue = c.snapshot_save(&path);
-        match &issue {
-            Ok(()) => eprintln!("PLAY-SAVE vbl={vbl} -> {path}"),
-            Err(err) => eprintln!("PLAY-SAVE error vbl={vbl} ({path}): {err}"),
+        // Only the picture is taken here: the file is written by another thread.
+        match c.snapshot_bytes() {
+            Ok(bytes) => {
+                let line = c.snapshot_line(&path, bytes.len());
+                send_save(SaveJob { path, vbl, bytes, line });
+            }
+            Err(err) => {
+                eprintln!("PLAY-SAVE error vbl={vbl} ({path}): {err}");
+                *ISSUE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, false));
+            }
         }
-        *ISSUE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, issue.is_ok()));
+    }
+}
+
+const SAVE_THREAD: &str = "save-state";
+/// Saves sent to the writer and not yet on disk.
+static SAVES_PENDING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+struct SaveJob {
+    path: String,
+    vbl: u64,
+    bytes: Vec<u8>,
+    line: String,
+}
+
+fn write_save(job: SaveJob) {
+    let SaveJob { path, vbl, bytes, line } = job;
+    let issue = crate::snapshot::write_snapshot(&path, &bytes);
+    match &issue {
+        Ok(()) => eprintln!("{line}\nPLAY-SAVE vbl={vbl} -> {path}"),
+        Err(err) => eprintln!("PLAY-SAVE error vbl={vbl} ({path}): {err}"),
+    }
+    *ISSUE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, issue.is_ok()));
+}
+
+fn save_done() {
+    *SAVES_PENDING.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+    SAVES_PENDING.1.notify_all();
+}
+
+/// Hands a state to the writer thread (waits if one is already queued); writes it here if there is no thread.
+fn send_save(job: SaveJob) {
+    static WRITER: OnceLock<Option<SyncSender<SaveJob>>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (tx, rx) = sync_channel::<SaveJob>(1);
+        let started = std::thread::Builder::new().name(SAVE_THREAD.into()).spawn(move || {
+            for job in rx {
+                write_save(job);
+                save_done();
+            }
+        });
+        match started {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                eprintln!("PLAY-SAVE: no writer thread: {e}");
+                None
+            }
+        }
+    });
+    let Some(writer) = writer else { return write_save(job) };
+    *SAVES_PENDING.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    if let Err(refused) = writer.send(job) {
+        write_save(refused.0);
+        save_done();
+    }
+}
+
+/// Waits until every save sent is on disk (30 s at most). To call before reading, replacing or removing a state
+/// file, and before the program ends.
+pub fn finish_saves() {
+    if std::thread::current().name() == Some(SAVE_THREAD) {
+        return;
+    }
+    let pending = SAVES_PENDING.0.lock().unwrap_or_else(|e| e.into_inner());
+    let (pending, _) = SAVES_PENDING
+        .1
+        .wait_timeout_while(pending, Duration::from_secs(30), |n| *n > 0)
+        .unwrap_or_else(|e| e.into_inner());
+    if *pending > 0 {
+        eprintln!("PLAY-SAVE warning: a save is still being written after 30 s");
     }
 }
 
@@ -925,6 +1001,20 @@ fn slice_period(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn saves_written_in_order() {
+        let folder = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("test_save_state_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |n: &str| folder.join(n).to_string_lossy().into_owned();
+        for (name, fill) in [("a.bin", 1u8), ("b.bin", 2u8)] {
+            send_save(SaveJob { path: file(name), vbl: 0, bytes: vec![fill; 1 << 20], line: String::new() });
+        }
+        finish_saves();
+        assert_eq!(std::fs::read(file("a.bin")).unwrap(), vec![1u8; 1 << 20]);
+        assert_eq!(std::fs::read(file("b.bin")).unwrap(), vec![2u8; 1 << 20]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     /// `FFX_FPS60`: the intermediate image is the byte-by-byte average of the
     /// two images, and the buffer is reused (no accumulation).

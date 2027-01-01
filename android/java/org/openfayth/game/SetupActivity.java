@@ -42,7 +42,9 @@ import java.util.List;
 
 /** Launcher: brings the player's disc image into the app, then starts the game. */
 public class SetupActivity extends Activity {
-    private static final int PICK_DISC = 1, PICK_EXTRAS = 2, PICK_SAVES = 3;
+    private static final int PICK_DISC = 1, PICK_EXTRAS = 2, PICK_SAVES = 3, PICK_FOLDER = 4;
+    /** The longest the start of the game waits for the save folder. */
+    private static final long SYNC_WAIT_MS = 8000;
     private static final long RESUME_MAX_AGE_MS = 60_000;
     /** A second automatic restart this soon after the previous one is a loop. */
     private static final long RESUME_MIN_INTERVAL_MS = 10_000;
@@ -55,6 +57,7 @@ public class SetupActivity extends Activity {
     private SharedPreferences settings;
     private boolean filesScreen;
     private boolean launching;
+    private int launch;
     private ProgressBar bar;
     private TextView progressText;
 
@@ -75,6 +78,12 @@ public class SetupActivity extends Activity {
     protected void onResume() {
         super.onResume();
         show();
+        if (folder() == null) return;
+        // Back from the game, which may have ended before its last copy.
+        if (SavesFolder.chosen(this) && gameProcess() == 0) {
+            Context app = getApplicationContext();
+            new Thread(() -> SavesFolder.sync(app, false)).start();
+        }
         restartOnSavedState();
     }
 
@@ -96,7 +105,7 @@ public class SetupActivity extends Activity {
     }
 
     private File folder() {
-        return getExternalFilesDir(null);
+        return Storage.folder(this);
     }
 
     private boolean hasDisc() {
@@ -144,6 +153,30 @@ public class SetupActivity extends Activity {
             }
             android.os.Process.killProcess(old);
         }
+        if (SavesFolder.chosen(this)) syncThenStart(snapshot);
+        else startGame(snapshot);
+    }
+
+    /** Brings in the saves of the chosen folder, then starts the game; late, it starts without them. */
+    private void syncThenStart(String snapshot) {
+        int mine = ++launch;
+        Runnable start = () -> {
+            // Paused since (launching is then false), or already started by the other path.
+            if (mine != launch || !launching) return;
+            launch++;
+            startGame(snapshot);
+        };
+        handler.postDelayed(start, SYNC_WAIT_MS);
+        Context app = getApplicationContext();
+        boolean pull = snapshot == null;
+        new Thread(() -> {
+            SavesFolder.sync(app, pull);
+            runOnUiThread(start);
+        }).start();
+    }
+
+    private void startGame(String snapshot) {
+        SavesFolder.stopPulling();
         Intent intent = new Intent(this, GameActivity.class)
                 .putExtra(GameActivity.EXTRA_VULKAN, settings.getBoolean("vulkan", false))
                 .putExtra(GameActivity.EXTRA_HAPTICS, settings.getBoolean("haptics", true))
@@ -180,7 +213,8 @@ public class SetupActivity extends Activity {
             ImportJob.current = null;
             toast(job.error != null ? job.error : "Copy finished.");
         }
-        if (filesScreen) showFiles();
+        if (folder() == null) showNoCard();
+        else if (filesScreen) showFiles();
         else if (hasDisc()) showHome();
         else showWelcome();
     }
@@ -192,8 +226,21 @@ public class SetupActivity extends Activity {
                 + "Final Fantasy X for PlayStation 2.", 16);
         text(page, "No game data comes with this app. The file is copied into the app's own folder "
                 + "(about 4.5 GB of free space needed).", 14);
+        if (Storage.sdCard(this) != null) check(page, "Keep the game and saves on the SD card", Storage.ON_SD, false);
         button(page, "Choose my disc image", () -> pick(PICK_DISC));
         button(page, "Settings", () -> openFiles());
+    }
+
+    /** The game was put on an SD card which is no longer there. */
+    private void showNoCard() {
+        LinearLayout page = page();
+        text(page, "OpenFayth", 30);
+        text(page, "The SD card holding your game is not available. Insert it, then try again.", 16);
+        button(page, "Try again", this::show);
+        button(page, "Use the internal storage instead", () -> {
+            settings.edit().putBoolean(Storage.ON_SD, false).apply();
+            show();
+        });
     }
 
     private void showHome() {
@@ -279,6 +326,8 @@ public class SetupActivity extends Activity {
         button(page, hasDisc() ? "Replace the disc image" : "Choose my disc image", () -> pick(PICK_DISC));
         button(page, "Add language or Japanese voice files", () -> pick(PICK_EXTRAS));
         button(page, "Import a save (PCSX2, ARMSX2, Steam...)", () -> pick(PICK_SAVES));
+        button(page, "Save folder: " + (SavesFolder.chosen(this) ? SavesFolder.name(this) : "app only"),
+                this::saveFolder);
         button(page, "Back", () -> {
             filesScreen = false;
             show();
@@ -291,6 +340,50 @@ public class SetupActivity extends Activity {
         button(page, "Licences and credits", this::showLicences);
         check(page, "Keep a log of each run (helps the project; nothing is sent)", KEEP_LOGS, logsAgreed(this));
         button(page, "Share last log", this::shareLog);
+    }
+
+    private void saveFolder() {
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this);
+        if (!SavesFolder.chosen(this)) {
+            dialog.setMessage("Your saves are copied to the folder you pick after each save in the game, and read "
+                            + "back from it before the game starts. Other apps can read them there. "
+                            + "Quick saves stay in the app.")
+                    .setPositiveButton("Pick a folder", (d, which) -> pickFolder())
+                    .setNegativeButton("Cancel", null);
+        } else {
+            dialog.setTitle("Save folder: " + SavesFolder.name(this))
+                    .setPositiveButton("Copy now", (d, which) -> syncNow())
+                    .setNeutralButton("Change folder", (d, which) -> pickFolder())
+                    .setNegativeButton("Stop using it", (d, which) -> {
+                        SavesFolder.forget(this);
+                        toast("The files stay in that folder.");
+                        show();
+                    });
+        }
+        dialog.show();
+    }
+
+    private void pickFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, PICK_FOLDER);
+        } catch (android.content.ActivityNotFoundException e) {
+            toast("This device has no folder picker.");
+        }
+    }
+
+    private void syncNow() {
+        Context app = getApplicationContext();
+        boolean pull = gameProcess() == 0;
+        new Thread(() -> {
+            SavesFolder.Result result = SavesFolder.sync(app, pull);
+            String message = result.error != null ? "Save folder: " + result.error + "."
+                    : result.saves == 0 ? "The saves are up to date."
+                    : result.saves + (result.saves == 1 ? " save copied." : " saves copied.");
+            runOnUiThread(() -> Toast.makeText(app, message, Toast.LENGTH_LONG).show());
+        }).start();
     }
 
     static boolean keepLogs(Context context) {
@@ -341,6 +434,17 @@ public class SetupActivity extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == PICK_FOLDER) {
+            if (result != RESULT_OK || data == null || data.getData() == null) return;
+            try {
+                SavesFolder.choose(this, data.getData());
+                syncNow();
+                show();
+            } catch (SecurityException e) {
+                toast("This folder cannot be used.");
+            }
+            return;
+        }
         if (result != RESULT_OK || data == null) return;
         List<Uri> sources = new ArrayList<>();
         ClipData clip = data.getClipData();

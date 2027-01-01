@@ -12,7 +12,68 @@ static LAST: Mutex<Option<&'static str>> = Mutex::new(None);
 /// For the menu: what the last import did, else what can be imported.
 pub fn about() -> &'static str { LAST.lock().unwrap().unwrap_or("PCSX2, ARMSX2, NetherSX2, Steam, PS3, PS Vita, Switch.") }
 
-fn card() -> PathBuf { std::env::var_os("FFX_MC_DIR").map_or_else(|| "memcard0".into(), PathBuf::from) }
+fn card() -> PathBuf { ps2_rt::memcard::folder() }
+
+static LAST_FOLDER: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// For the menu: the end of the path of the card's folder.
+pub fn folder_shown() -> String {
+    let path = card().display().to_string();
+    let n = path.chars().count();
+    if n <= 16 { path } else { format!("...{}", path.chars().skip(n - 13).collect::<String>()) }
+}
+
+/// For the menu: what the last change of folder did, else what the line is for.
+pub fn about_folder() -> &'static str {
+    if let Some(text) = *LAST_FOLDER.lock().unwrap() { return text; }
+    if !disc_choice::has_window() {
+        return pick(["Écris saves=/le/dossier dans openfayth.ini, à côté du jeu, puis relance-le.", "Write saves=/the/folder in openfayth.ini, next to the game, then restart it.", "Schreib saves=/der/Ordner in openfayth.ini neben dem Spiel und starte neu.",
+            "Scrivi saves=/la/cartella in openfayth.ini, accanto al gioco, poi riavvia.", "Escribe saves=/la/carpeta en openfayth.ini, junto al juego, y reinícialo."]);
+    }
+    pick(["Les sauvegardes de la carte mémoire, pas les rapides. Les actuelles y sont copiées.", "The memory card saves, not the quick saves. Your present saves are copied there.", "Speicherkarte, nicht Schnellspeichern. Vorhandene Spielstände werden kopiert.",
+        "Salvataggi della memory card, non quelli rapidi. Quelli attuali vengono copiati.", "Partidas de la tarjeta de memoria, no las rápidas. Las actuales se copian allí."])
+}
+
+/// The line of the menu: the folder window of the system, then the card moves there and `openfayth.ini` keeps it.
+pub fn choose_folder() {
+    if !disc_choice::has_window() { return; }
+    let title = pick(["Dossier des sauvegardes", "Save folder", "Ordner für Spielstände", "Cartella dei salvataggi", "Carpeta de partidas"]);
+    let Some(new) = disc_choice::folder(title) else { return };
+    let said = move_card(&new);
+    *LAST_FOLDER.lock().unwrap() = Some(said);
+}
+
+fn move_card(new: &Path) -> &'static str {
+    let refused = pick(["Impossible d'écrire dans ce dossier. L'ancien reste utilisé.", "This folder cannot be written. The old one is still used.", "Dieser Ordner ist nicht beschreibbar. Der alte bleibt in Gebrauch.",
+        "Impossibile scrivere in questa cartella. Resta quella di prima.", "No se puede escribir en esta carpeta. Se sigue usando la anterior."]);
+    // The settings file is text.
+    let Some(value) = new.to_str() else { return refused };
+    let copied = match ps2_rt::memcard::change_folder(new) {
+        Ok(n) => n,
+        Err(e) => { eprintln!("SAVES {}: {e}", new.display()); return refused; }
+    };
+    // A restart of the game keeps the environment.
+    std::env::set_var("FFX_MC_DIR", new);
+    if let Err(e) = keep_folder(value) {
+        eprintln!("SAVES {}: {e}", crate::direct_start::FILE);
+        return pick(["Dossier changé jusqu'à la fermeture : openfayth.ini ne peut pas être écrit.", "Folder changed until you quit: openfayth.ini cannot be written.", "Ordner nur bis zum Beenden: openfayth.ini ist nicht beschreibbar.",
+            "Cartella cambiata fino alla chiusura: openfayth.ini non è scrivibile.", "Carpeta cambiada hasta salir: no se puede escribir openfayth.ini."]);
+    }
+    pick(["Copiées : {n}. L'ancien dossier garde les siennes.", "Copied: {n}. The old folder keeps its own saves.", "Kopiert: {n}. Der alte Ordner behält seine Spielstände.",
+        "Copiati: {n}. La vecchia cartella conserva i suoi.", "Copiadas: {n}. La carpeta anterior conserva las suyas."]).replace("{n}", &copied.to_string()).leak()
+}
+
+/// Writes `saves=` in the settings file of the game folder; every other line stays.
+fn keep_folder(value: &str) -> std::io::Result<()> {
+    let folder = crate::direct_start::folder().ok_or_else(|| std::io::Error::other("game folder unknown"))?;
+    let file = folder.join(crate::direct_start::FILE);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    std::fs::write(file, disc_choice::with_line(&text, "saves", value))
+}
 
 /// `SCES-50491`: the game looks for the saves of its own disc only.
 fn code() -> Option<String> {

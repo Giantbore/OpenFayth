@@ -593,6 +593,19 @@ impl Sdl {
         }
     }
 
+    /// Tells the settings the size of the screen the window is on, in real pixels.
+    fn note_screen(&self) {
+        type Mode = unsafe extern "C" fn(c_int, *mut [u64; 3]) -> c_int;
+        // Format and width, height and rate (32 bits each), then a pointer.
+        let mut mode = [0u64; 3];
+        // SAFETY: public SDL2 functions, window alive; `mode` has the size of SDL_DisplayMode.
+        let known = unsafe { sym::<Mode>(&self.lib, b"SDL_GetDesktopDisplayMode\0").is_ok_and(|f| f((self.f_display)(self.win).max(0), &mut mode) == 0) };
+        let (l, h) = ((mode[0] >> 32) as u32, mode[1] as u32);
+        if !known || l == 0 || h == 0 { return; }
+        // The game is played lying down: a phone may still answer with its upright size.
+        for (kept, v) in settings::SCREEN.iter().zip([l.max(h), l.min(h)]) { kept.store(v, std::sync::atomic::Ordering::Relaxed); }
+    }
+
     fn hide(&self) { unsafe { (self.f_hide)(self.win) } }
 
     /// Place, size, and 1 if the window is maximized: for the program that takes over.
@@ -762,6 +775,7 @@ fn extract_language(iso: &str) -> i32 {
 
 fn fatal(msg: String) -> ! {
     eprintln!("PLAY error: {msg}");
+    ps2_rt::frontend::finish_saves();
     // A new version on trial ends at once: the previous one is put back.
     if !self_update::on_trial() { box_error(&msg); }
     use std::io::Write as _;
@@ -903,6 +917,8 @@ impl App {
         use std::io::Write as _;
         println!("PLAY exit requested vbl={vbl}");
         let _ = std::io::stdout().flush();
+        // Before the three-second limit below: a state may still be writing.
+        frontend::finish_saves();
         // Whatever the driver does, the program hands the console back within three seconds.
         static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         std::thread::spawn(|| {
@@ -946,6 +962,7 @@ impl App {
     fn menu(&mut self, vbl: u64, speed: &str, news: bool) -> bool {
         let (Some(sdl), Some(engine_value)) = (self.sdl.as_mut(), self.engine_value.as_ref()) else { return false };
         eprintln!("MENU opened at vbl {vbl}{}", if news { " for the news" } else { "" });
+        sdl.note_screen();
         let computer = !self.handheld;
         let mut menu = menu::Menu::new_value(computer, self.pad | BTN_SELECT | BTN_START, engine::front_screen().is_some());
         if news {
@@ -1018,6 +1035,7 @@ impl App {
     /// Trials without a window: plays `buttons_value` in the menu and writes one picture per key (`menu_<n>.ppm`).
     fn trial_menu(&mut self, vbl: u64, buttons_value: &str) {
         let Some(engine_value) = self.engine_value.as_ref() else { return };
+        if let Some(s) = &self.sdl { s.note_screen(); }
         let mut menu = menu::Menu::new_value(!self.handheld, 0, engine::front_screen().is_some());
         let mut view_value = None;
         for (n, t) in std::iter::once('.').chain(buttons_value.chars()).enumerate() {
@@ -1092,6 +1110,7 @@ impl App {
         match fired {
             Some(settings::Fired::Hold) => save_states::announce(ui_text::pick(["Gardez appuyé pour charger", "Hold to load", "Zum Laden halten", "Tieni premuto per caricare", "Mantén pulsado para cargar"])),
             Some(settings::Fired::Action(k)) => {
+                if let Some(s) = &self.sdl { s.note_screen(); }
                 let full = self.sdl.as_ref().is_some_and(|s| s.in_full_screen());
                 let (next, shown) = menu::Menu::new_value(!self.handheld, 0, engine::front_screen().is_some()).shortcut(k, full);
                 eprintln!("SHORTCUT vbl {}: {}", f.stats.vbl, settings::SHORTCUTS[k]);
@@ -1371,6 +1390,7 @@ fn main() {
     // (On Windows and handhelds the same choice avoids the exit crashes observed
     // with some drivers; SDL's clean exit brings nothing here.)
     use std::io::Write as _;
+    frontend::finish_saves();
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     unsafe { dry_output(0) }

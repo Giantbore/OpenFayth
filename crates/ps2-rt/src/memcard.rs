@@ -236,6 +236,44 @@ fn failure(what_value: &str, p: &Path, e: &std::io::Error) -> i32 {
     }
 }
 
+/// A save folder of a PlayStation 2 game ("BESCES-50491..."): the only thing that format, the free space and a change
+/// of folder touch. The card's folder is chosen by the player and may hold other files.
+fn is_game_save(name: &str) -> bool {
+    let code = ["BE", "BA", "BI"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
+    ["SCES", "SLES", "SCUS", "SLUS", "SLPS", "SLPM", "SCPS", "SCAJ"].iter().any(|c| code.starts_with(c))
+}
+
+/// The save folders of the card in `root`.
+fn save_folders(root: &Path) -> std::io::Result<Vec<fs::DirEntry>> {
+    let mut saves = Vec::new();
+    for e in fs::read_dir(root)? {
+        let e = e?;
+        if is_game_save(&e.file_name().to_string_lossy()) {
+            saves.push(e);
+        }
+    }
+    Ok(saves)
+}
+
+/// Copies the content of a save folder into the empty folder `to`, without the working copies.
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        let name = e.file_name();
+        if name.to_string_lossy().ends_with(SUFFIX_TMP) {
+            continue;
+        }
+        let (source, target) = (e.path(), to.join(&name));
+        if source.is_dir() {
+            fs::create_dir(&target)?;
+            copy_folder(&source, &target)?;
+        } else {
+            fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
 pub struct Mc {
     root: PathBuf,
     cwd: String,
@@ -274,6 +312,53 @@ impl Mc {
 
     pub fn root(&self) -> &PathBuf {
         &self.root
+    }
+
+    /// Moves the card to the folder `new`: copies there the saves that it does not have (the old folder keeps its
+    /// files, nothing is overwritten), then uses it. Returns the number of saves copied.
+    pub fn change_folder(&mut self, new: &Path) -> std::io::Result<usize> {
+        if !self.files.is_empty() {
+            return Err(std::io::Error::other("a file of the card is open"));
+        }
+        fs::create_dir_all(new)?;
+        let new_real = fs::canonicalize(new)?;
+        // No old folder (erased during the game): nothing to copy.
+        let old_real = fs::canonicalize(&self.root).ok();
+        if let Some(old_real) = &old_real {
+            if *old_real == new_real {
+                return Ok(0);
+            }
+            if new_real.starts_with(old_real) || old_real.starts_with(&new_real) {
+                return Err(std::io::Error::other("one folder is inside the other"));
+            }
+        }
+        let probe = new.join(format!("openfayth-probe-{}{SUFFIX_TMP}", std::process::id()));
+        OpenOptions::new().write(true).create_new(true).open(&probe)?;
+        fs::remove_file(&probe)?;
+        let saves = if old_real.is_some() { save_folders(&self.root)? } else { Vec::new() };
+        let mut copied = 0;
+        for e in saves {
+            let (name, source) = (e.file_name(), e.path());
+            let target = new.join(&name);
+            if !source.is_dir() || name.to_string_lossy().ends_with(SUFFIX_TMP) || target.exists() {
+                continue;
+            }
+            // Copied beside, then renamed: a cut leaves no half save under the name that the game reads.
+            let mut part = name.clone();
+            part.push(format!(".{}", std::process::id()));
+            let tmp = tmp_name(&new.join(part));
+            fs::create_dir(&tmp)?;
+            if let Err(err) = copy_folder(&source, &tmp).and_then(|_| replace_value(&tmp, &target)) {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(err);
+            }
+            copied += 1;
+        }
+        self.root = new.to_path_buf();
+        self.cwd = "/".to_string();
+        self.dir_cursor = 0;
+        self.dir_key.clear();
+        Ok(copied)
     }
 
     pub fn cwd(&self) -> &str {
@@ -331,7 +416,8 @@ impl Mc {
             }
             total
         }
-        ((walk(&self.root) + 1023) / 1024) as i32
+        let saves = save_folders(&self.root).unwrap_or_default();
+        ((saves.iter().map(|e| walk(&e.path())).sum::<u64>() + 1023) / 1024) as i32
     }
 
     fn free_clusters(&self) -> i32 {
@@ -762,8 +848,13 @@ impl Mc {
 
     pub fn format<M: Mem + ?Sized>(&mut self, _m: &mut M, _send: u32) -> i32 {
         self.abandon(None);
-        if self.root.exists() {
-            let _ = fs::remove_dir_all(&self.root);
+        // Only the saves: the folder is chosen by the player and may hold other files.
+        for e in save_folders(&self.root).unwrap_or_default() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if let Err(err) = fs::remove_dir_all(e.path()) {
+                    failure("suppression", &e.path(), &err);
+                }
+            }
         }
         let _ = fs::create_dir_all(&self.root);
         self.cwd = "/".to_string();
@@ -1008,6 +1099,16 @@ pub fn global() -> MutexGuard<'static, Mc> {
     .unwrap_or_else(|e| e.into_inner())
 }
 
+/// The folder of the card at present.
+pub fn folder() -> PathBuf {
+    global().root.clone()
+}
+
+/// See `Mc::change_folder`.
+pub fn change_folder(new: &Path) -> std::io::Result<usize> {
+    global().change_folder(new)
+}
+
 /// RPC call from the libmc client (cd 0x78c000). Returns the mcserv result.
 pub fn rpc_call<M: Mem + ?Sized>(m: &mut M, send: u32, recv: u32, fno: u32) -> i32 {
     global().handle(m, send, recv, fno)
@@ -1107,5 +1208,40 @@ mod tests {
         assert_eq!(mc.last_cmd(), CMD_MK_DIR);
         assert_eq!(open_data(&mut mc, &mut m, "/d", 0x40), RES_OK);
         let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn format_leaves_foreign_files() {
+        let (mut mc, mut m, r) = map_value("format");
+        fs::create_dir_all(r.join("BESCES-50491FF090600")).unwrap();
+        fs::create_dir_all(r.join("holidays")).unwrap();
+        fs::write(r.join("letter.txt"), b"mine").unwrap();
+        assert_eq!(mc.format(&mut m, P), RES_OK);
+        assert!(!r.join("BESCES-50491FF090600").exists());
+        assert!(r.join("holidays").is_dir() && r.join("letter.txt").is_file());
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn change_folder_copies_without_overwriting() {
+        let (mut mc, mut m, r) = map_value("move");
+        let new = PathBuf::from(format!("{}_new", r.display()));
+        let _ = fs::remove_dir_all(&new);
+        let (first, second) = ("BESCES-50491FF090600", "BESCES-50491FF090601");
+        for (folder, data) in [(r.join(first), "one"), (r.join(second), "two"), (new.join(second), "kept")] {
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("s"), data).unwrap();
+        }
+        assert!(mc.change_folder(&r.join("inside")).is_err());
+        assert_eq!(mc.change_folder(&new).unwrap(), 1);
+        assert_eq!(fs::read(new.join(first).join("s")).unwrap(), b"one");
+        assert_eq!(fs::read(new.join(second).join("s")).unwrap(), b"kept");
+        let fd = open_data(&mut mc, &mut m, &format!("/{first}/s"), 0x202);
+        write_value(&mut mc, &mut m, fd, b"new");
+        assert_eq!(close_value(&mut mc, &mut m, fd), RES_OK);
+        assert_eq!(fs::read(new.join(first).join("s")).unwrap(), b"new");
+        assert_eq!(fs::read(r.join(first).join("s")).unwrap(), b"one");
+        let _ = fs::remove_dir_all(&r);
+        let _ = fs::remove_dir_all(&new);
     }
 }

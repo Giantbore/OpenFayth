@@ -871,11 +871,12 @@ impl AudioOut {
         // --- 3. Software buffer (if FFX_AUDIO_BUFFER=1) --------------------
         // SDL: real measured level. WAV: level simulated at the wall clock
         // by the buffer itself (debt cleared when the simulated queue empties).
-        let free_value: Vec<i16> = match self.buffer_value.as_mut() {
+        let mut free_value: Vec<i16> = match self.buffer_value.as_mut() {
             Some(t) if self.sdl.is_some() => t.push_with_level(&process, level_file_frames),
             Some(t) => t.push_simulate(&process),
             None => process,
         };
+        crate::sound::mix_music(&mut free_value);
         let frames_freed = free_value.len() / 2;
 
         // --- 4. Destination -----------------------------------------------

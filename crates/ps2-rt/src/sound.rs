@@ -291,6 +291,23 @@ pub fn mix_into(out: &mut audio::AudioOut, frames: usize) {
 
 /// Called at each VBlank (lib.rs, `fire_vblank`). Without FFX_AUDIO=1: does
 /// nothing (no cost).
+/// Music played at its own speed while the game goes faster: waits here for the speakers (interleaved stereo, 48 kHz).
+static MUSIC: Mutex<std::collections::VecDeque<i16>> = Mutex::new(std::collections::VecDeque::new());
+
+pub fn push_music(samples: &[i16]) {
+    if !samples.is_empty() && *AUDIO { MUSIC.lock().unwrap_or_else(|e| e.into_inner()).extend(samples); }
+}
+
+/// Frames of music waiting.
+pub fn music_waiting() -> usize { MUSIC.lock().unwrap_or_else(|e| e.into_inner()).len() / 2 }
+
+/// Adds the waiting music to what leaves for the speakers.
+pub(crate) fn mix_music(out: &mut [i16]) {
+    let mut m = MUSIC.lock().unwrap_or_else(|e| e.into_inner());
+    let n = m.len().min(out.len());
+    for (o, s) in out.iter_mut().zip(m.drain(..n)) { *o = o.saturating_add(s); }
+}
+
 /// Pushes already-mixed 48 kHz i16 stereo frames (from the emulated IOP's SPU2) to
 /// the output. Without FFX_AUDIO=1: ignored.
 pub fn push_pcm(samples: &[i16]) {

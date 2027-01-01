@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "openfayth.ini";
 
 #[derive(Debug, Default, PartialEq)]
-struct Start { disc: Option<PathBuf>, keep_logs: bool }
+struct Start { disc: Option<PathBuf>, keep_logs: bool, /** Folder of the memory card. */ saves: Option<PathBuf> }
 
 fn parse(text: &str) -> Start {
     let mut start = Start::default();
@@ -15,6 +15,7 @@ fn parse(text: &str) -> Start {
         match name.trim() {
             "disc" if !value.is_empty() => start.disc = Some(value.into()),
             "keep_logs" => start.keep_logs = value == "1",
+            "saves" if !value.is_empty() => start.saves = Some(value.into()),
             _ => {}
         }
     }
@@ -45,11 +46,28 @@ pub fn folder() -> Option<PathBuf> {
     Some(inside.to_path_buf())
 }
 
+/// Uses the folder chosen for the memory card. An empty one first receives the present saves; one that cannot be had (disk
+/// unplugged) leaves the default one.
+fn card_folder(saves: &Path) {
+    if std::env::var_os("FFX_MC_DIR").is_some() { return; }
+    let empty = std::fs::read_dir(saves).map_or(true, |mut files| files.next().is_none());
+    let ready = if empty { ps2_rt::memcard::change_folder(saves).map(|n| eprintln!("PLAY {FILE}: {n} saves copied to {}", saves.display())) } else { Ok(()) };
+    match ready {
+        Ok(()) => std::env::set_var("FFX_MC_DIR", saves),
+        Err(e) => eprintln!("PLAY {FILE}: saves folder {} cannot be used ({e}), the default one is used", saves.display()),
+    }
+}
+
 /// To call first in `main`. Does nothing when a script, a test or the Android application already gave the disc image.
 pub fn prepare() -> Result<(), String> {
-    if cfg!(target_os = "android") || std::env::var_os("FFX_ISO").is_some() || std::env::args_os().len() > 1 { return Ok(()); }
+    if cfg!(target_os = "android") { return Ok(()); }
     let Some(folder) = folder() else { return Ok(()) };
     let start = parse(&std::fs::read_to_string(folder.join(FILE)).unwrap_or_default());
+    if std::env::var_os("FFX_ISO").is_some() || std::env::args_os().len() > 1 {
+        // The script of the handhelds: only the folder of the saves is still to be read.
+        if let Some(saves) = start.saves { card_folder(&folder.join(saves)); }
+        return Ok(());
+    }
     // Saves, settings and SDL2 are in the folder of the game.
     std::env::set_current_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let sdl = folder.join(if cfg!(target_os = "macos") { "libSDL2.dylib" } else { "libSDL2-2.0.so.0" });
@@ -71,6 +89,7 @@ pub fn prepare() -> Result<(), String> {
         if std::env::var_os(name).is_none() { std::env::set_var(name, value); }
     }
     output(start.keep_logs);
+    if let Some(saves) = start.saves { card_folder(&folder.join(saves)); }
     Ok(())
 }
 
@@ -112,8 +131,10 @@ mod tests {
     #[test]
     fn settings_and_disc() {
         let s = parse("\u{feff}# comment\r\ndisc = C:\\My games\\é = 1.iso\r\nkeep_logs=1\r\n");
-        assert_eq!(s, Start { disc: Some("C:\\My games\\é = 1.iso".into()), keep_logs: true });
+        assert_eq!(s, Start { disc: Some("C:\\My games\\é = 1.iso".into()), keep_logs: true, saves: None });
         assert_eq!(parse("disc=\n"), Start::default());
+        assert_eq!(parse("saves = \"my saves\"\n").saves, Some("my saves".into()));
+        assert_eq!(parse("saves=\n"), Start::default());
         let d = std::env::temp_dir().join(format!("openfayth_direct_{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(find_disc(&d, None), None);
