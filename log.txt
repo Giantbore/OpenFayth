@@ -1,0 +1,533 @@
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_assert.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_error.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_guid.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_dataqueue.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hints.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_log.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_utils.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_list.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_audio.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_audiodev.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_audiocvt.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_audiotypecvt.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_mixer.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidaudio.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_dummyaudio.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_wave.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_aaudio.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_atomic.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_spinlock.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_openslES.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_cpuinfo.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_dynapi.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_clipboardevents.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_android.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_displayevents.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_dropevents.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_gesture.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_events.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_keysym_to_scancode.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_keyboard.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_quit.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_scancode_tables.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_mouse.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_touch.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= imKStoUCS.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_windowevents.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_rwops.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_haptic.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_syshaptic.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile++      : SDL2 <= hid.cpp
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_gamecontroller.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_steam_virtual_gamepad.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= controller_type.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_sysjoystick.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_combined.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_gamecube.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_joystick.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_luna.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_ps3.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_ps4.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_rumble.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_ps5.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_stadia.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_shield.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_steamdeck.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_steam.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_wii.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_switch.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_xbox360.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_xbox360w.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapi_xboxone.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_hidapijoystick.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_virtualjoystick.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_sysloadso.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_locale.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_syslocale.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_url.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_power.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_sysurl.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_syspower.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_sysfilesystem.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidsensor.c
+/home/runner/work/_temp/SDL2-2.30.11/src/sensor/android/SDL_androidsensor.c:56:26: warning: 'ASensorManager_getInstance' is deprecated: first deprecated in Android 26 - Use ASensorManager_getInstanceForPackage instead [-Wdeprecated-declarations]
+   56 |     SDL_sensor_manager = ASensorManager_getInstance();
+      |                          ^
+/usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/android/sensor.h:751:17: note: 'ASensorManager_getInstance' has been explicitly marked deprecated here
+  751 | ASensorManager* ASensorManager_getInstance()
+      |                 ^
+1 warning generated.
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_d3dmath.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_sensor.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_yuv_sw.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_d3d.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_shaders_d3d.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_d3d11.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_shaders_d3d11.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_d3d12.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_shaders_d3d12.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_gl.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_shaders_gl.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_gles.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_shaders_gles2.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_ps2.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_psp.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_gles2.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blendfillrect.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blendpoint.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_drawline.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_drawpoint.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blendline.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_sw.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_rotate.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_vita_gxm.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_vita_gxm_memory.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_render_vita_gxm_tools.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_crc16.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_crc32.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_getenv.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_iconv.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_malloc.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_triangle.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_mslibc.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_qsort.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_stdlib.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_strtokr.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_string.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_thread.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_syscond.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_sysmutex.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_syssem.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_systls.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_systhread.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_systimer.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_timer.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blit.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_RLEaccel.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blit_0.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blit_1.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blit_A.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blit_N.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blit_copy.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blit_slow.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_blit_auto.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_bmp.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_clipboard.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_egl.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_fillrect.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_rect.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_pixels.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_shape.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_stretch.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_surface.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_vulkan_utils.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_video.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidclipboard.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_yuv.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidgl.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidevents.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidmessagebox.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidkeyboard.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidmouse.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidtouch.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidvulkan.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidvideo.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_androidwindow.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= yuv_rgb_lsx.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= yuv_rgb_sse.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_assert.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= yuv_rgb_std.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_common.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_compare.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_crc32.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_font.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_fuzzer.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_imageBlit.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_harness.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_imageBlitBlend.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_imageFace.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_imagePrimitives.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_imagePrimitivesBlend.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_log.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_memory.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_md5.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : cpufeatures <= cpu-features.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] StaticLibrary  : libcpufeatures.a
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Compile        : SDL2 <= SDL_test_random.c
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] SharedLibrary  : libSDL2.so
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+make: Entering directory '/home/runner/work/_temp/SDL2-2.30.11'
+[arm64-v8a] Install        : libSDL2.so => /home/runner/work/OpenFayth/OpenFayth/build/android/sdl-libs/arm64-v8a/libSDL2.so
+make: Leaving directory '/home/runner/work/_temp/SDL2-2.30.11'
+Built /home/runner/work/OpenFayth/OpenFayth/build/android/libs/arm64-v8a/libSDL2.so
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Built /home/runner/work/_temp/result/shell.apk (no game inside, not signed)
