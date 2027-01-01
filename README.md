@@ -2,6 +2,8 @@
 
 Play **Final Fantasy X** (PlayStation 2, European version) as a real program on **Windows, Linux, Linux handhelds, Android and, in beta, macOS**. No emulator.
 
+A native port: new graphics engine, audio player and input in Rust. The game's logic is statically recompiled from your disc, and is being rewritten by hand step by step.
+
 **You need your own disc.** Nothing from the game is included here: OpenFayth builds the game on *your* computer, from *your* disc image.
 
 ## Play in 4 steps
