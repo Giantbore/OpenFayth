@@ -11,7 +11,7 @@ struct Setting {
     maps: array<Map, 3>,   // 0: still scenery, 1: characters, 2: moving scenery
     to: vec4<f32>,       // direction towards the light; w: strength
     tint: vec4<f32>,     // colour of the full shadow
-    zone: vec4<f32>,       // where the scenery casts shadows: centre and radius (world); they fade out before the edge of the map
+    zone: vec4<f32>,       // where the scenery casts shadows: the eye and how far it sees them (world)
     z: vec4<f32>,          // depth = z.x + z.y / w; z.z: 1 = the characters also receive the shadows; z.w: pixels of the picture for one of the mask, 0 in the light version
 };
 @group(0) @binding(0) var<uniform> r: Setting;
@@ -74,10 +74,8 @@ fn spot(k: i32, a: Surface) -> Spot {
     let side = m.relief.z;
     var edge = smoothstep(0.01, 0.06, min(min(s.x, s.y), min(side - s.x, side - s.y)) / side) * smoothstep(0.0, 0.05, s.z);
     if (k != 1) {
-        // The map moves by steps, this does not: no line that jumps across the picture.
-        let d = (a.position - r.zone.xyz) / r.zone.w;
-        let h = dot(d, r.to.xyz);
-        edge *= (1.0 - smoothstep(0.75, 1.0, length(d - h * r.to.xyz))) * (1.0 - smoothstep(1.0, 1.45, -h));
+        // Far from the eye, little by little: no line that jumps across the picture.
+        edge *= 1.0 - smoothstep(0.7, 1.0, distance(a.position, r.zone.xyz) / r.zone.w);
     }
     return Spot(s, slope, select(edge, 0.0, m.relief.w < 0.5));
 }
@@ -100,7 +98,13 @@ fn nothing_near(k: i32, s: Spot) -> bool {
     return near - s.at.z + (abs(s.slope.x) + abs(s.slope.y)) * reach <= m.size.z;
 }
 
-fn strength(k: i32, height: f32) -> f32 { let m = r.maps[k].relief; return smoothstep(m.x * 0.25, m.x, height); }
+// What is very high up (vault, bridge, tower) does not cover the whole scene: only its height above the surface counts, so this
+// depends on neither the camera nor the characters.
+const HIGH: vec2<f32> = vec2<f32>(90.0, 140.0);
+fn strength(k: i32, height: f32) -> f32 {
+    let m = r.maps[k].relief;
+    return smoothstep(m.x * 0.25, m.x, height) * select(1.0 - smoothstep(HIGH.x, HIGH.y, height), 1.0, k == 1);
+}
 
 // Points spread evenly on a disc, turned by an angle that changes from one pixel to the next.
 fn disc(i: i32, n: f32, turn: f32) -> vec2<f32> {
@@ -117,15 +121,17 @@ fn hidden(k: i32, a: Surface, turn: f32) -> f32 {
     var sum = 0.0;
     var count = 0.0;
     var least = 1e9;
+    var most = 0.0;
     for (var i = 0; i < 8; i++) {
         let h = gap(k, s, disc(i, 8.0, turn) * search);
         least = min(least, h);
+        most = max(most, h);
         if (h > 0.0) { sum += h; count += 1.0; }
     }
     if (count == 0.0) { return 0.0; }
     let width = clamp(0.035 * sum / count / texel, 1.5, 12.0);
     // The whole blur is already known to be in full shadow.
-    if (least >= r.maps[k].relief.x && width <= search * 1.25) { return s.edge * r.maps[k].relief.y; }
+    if (least >= r.maps[k].relief.x && (k == 1 || most <= HIGH.x) && width <= search * 1.25) { return s.edge * r.maps[k].relief.y; }
     var dark = 0.0;
     for (var i = 0; i < 16; i++) { dark += strength(k, gap(k, s, disc(i, 16.0, turn) * width)); }
     return dark / 16.0 * s.edge * r.maps[k].relief.y;

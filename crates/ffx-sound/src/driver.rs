@@ -742,6 +742,7 @@ impl Driver {
             self.spu.music = self.spu.music & !(1 << i) | u64::from(is) << i;
             self.spu.gains[i] = if is { music } else { sound_effects };
         }
+        self.spu.speakers = 0;
         for k in 0..2 {
             if self.stream_value[k].mask_value != 0 {
                 let v = self.voice_stream(k);
@@ -749,6 +750,7 @@ impl Driver {
                 for i in v..(v + n).min(VOICE_COUNT) {
                     self.spu.gains[i] = voice_value;
                     self.spu.music &= !(1 << i);
+                    self.spu.speakers |= 1 << i;
                 }
             }
         }

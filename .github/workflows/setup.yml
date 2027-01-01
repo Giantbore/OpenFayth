@@ -256,6 +256,14 @@ jobs:
           cat > notes.md <<'N'
           One program that builds OpenFayth on your computer from your own Final Fantasy X disc image (European version, `.iso`). Nothing else to install, and no internet connection needed. No game data is included.
 
+          **New in 1.3.9**
+
+          - **Living faces** (*detailed models*): the eyes, brows, eyelids and mouth now follow every expression of the original scenes, with smooth movement. The game listens to the voices as they play, and the **lips follow them**, in every language.
+          - **Text speed** (*Mods*): x2, x4 or x8 to read faster, x0.75, x0.5 or x0.25 to take your time. Spoken dialogue keeps its own pace.
+          - **Shadows of the scenery** no longer appear and disappear as you move.
+          - Distant trees and other cut-out pictures no longer have a **red outline**.
+          - The **FPS counter** is back at the edge of the screen in its two positions on the right.
+
           **New in 1.3.8**
 
           - **Help pages** of the main menu: they were black, they now show their pictures and texts. Made by **ramboCoder965** (#19), thank you!

@@ -39,29 +39,41 @@ impl Affine {
 }
 
 /// Light carrying the shadows: direction towards it (game y: negative = up) and part of the lighting it brings.
-fn light(p: &CharactersState) -> Option<(V, f32)> {
+/// `held`: the light of the previous picture. It stays as long as somebody is still lit by it: who is in the picture, and which
+/// of two equal lights comes first, must not turn the shadows of the scenery.
+fn light(p: &CharactersState, held: Option<V>) -> Option<(V, f32)> {
     let mut sums = [([0.0; 3], 0.0f32); 3];
     let mut ambient = 0.0;
     let brightness = |c: &[f32; 4]| (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11).max(0.0);
+    let mut kept: Option<(V, f32)> = None;
     for i in &p.instances {
+        let own: [f32; 3] = std::array::from_fn(|k| brightness(&i.light[k]));
+        let strongest = own.iter().copied().fold(0.0, f32::max);
         for (k, s) in sums.iter_mut().enumerate() {
-            let c = brightness(&i.light[k]);
-            for (a, v) in s.0.iter_mut().enumerate() { *v += c * i.directions[a][k]; }
-            s.1 += c;
+            let d: V = std::array::from_fn(|a| i.directions[a][k]);
+            for (a, v) in s.0.iter_mut().enumerate() { *v += own[k] * d[a]; }
+            s.1 += own[k];
+            if own[k] <= 0.0 || own[k] < strongest * 0.5 || dot(d, d) <= 0.0 { continue; }
+            let d = raised(unit(d));
+            // The nearest to the light held, if it is the same one.
+            if let Some(near) = held.map(|h| dot(h, d)).filter(|&n| n > kept.map_or(SAME_LIGHT, |k| k.1)) { kept = Some((d, near)); }
         }
         ambient += brightness(&i.light[3]);
     }
     let (d, force) = sums.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
     if force <= 0.0 || dot(d, d) <= 0.0 { return None; }
-    let mut d = unit(d);
-    // Grazing light or coming from below: raised to 35 degrees, otherwise the shadows would cross the whole scene.
+    Some((kept.map_or_else(|| raised(unit(d)), |k| k.0), force / (force + ambient)))
+}
+/// Cosine of the widest angle between two directions of the same light.
+const SAME_LIGHT: f32 = 0.97;
+
+/// Grazing light or coming from below: raised to 35 degrees, otherwise the shadows would cross the whole scene.
+fn raised(d: V) -> V {
     const HEIGHT: f32 = 0.574;
-    if d[1] > -HEIGHT {
-        let plat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
-        let k = (1.0 - HEIGHT * HEIGHT).sqrt() / plat;
-        d = [d[0] * k, -HEIGHT, d[2] * k];
-    }
-    Some((unit(d), force / (force + ambient)))
+    if d[1] <= -HEIGHT { return d; }
+    let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
+    let k = (1.0 - HEIGHT * HEIGHT).sqrt() / flat;
+    unit([d[0] * k, -HEIGHT, d[2] * k])
 }
 
 /// Axes of a map: x and y across the light. `direction_value`: sign of the camera, kept so that back faces stay the same.
@@ -79,6 +91,10 @@ fn frame_value(to_value: V, (x, y): (V, V), center: V, radius_value: f32, top_va
     let m = std::array::from_fn(|i| [x[i] / radius_value, y[i] / radius_value, to_value[i] / (top_value + bottom)]);
     Affine { m, t: [-align(x) / radius_value, -align(y) / radius_value, (bottom - align(to_value)) / (top_value + bottom)] }
 }
+
+/// Half the side of the frame of the scenery (half as much on a handheld), and how far it reaches towards the light and away from it.
+const FRAME: f32 = 400.0;
+const DEEP: f32 = 3000.0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -142,6 +158,10 @@ pub struct Shadows {
     direction: Option<V>,
     /// The light is sliding towards a new direction.
     sliding: bool,
+    /// Part of the lighting that this light brings, which follows the scene slowly.
+    part: f32,
+    /// Scenery that these two belong to.
+    scene: usize,
     /// Characters: camera -> screen, as their palettes are already in (x, y, w).
     screen_clip: Mat4,
     on_characters: bool,
@@ -199,15 +219,20 @@ impl Shadows {
         // The map of the characters is tight around them: half the side is still finer than that of the scenery.
         let maps = [sheet(side_value), sheet(side_value.min(2048)), sheet(side_value.min(1024))];
         let buffer_value = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<Setting>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Shadows { side_value, maps, drawn: None, summaries, tube, tube_mask, tube_tiles, mask: None, step: 1, plan, buffer_value, nearest, direction: None, sliding: false, screen_clip: Default::default(), on_characters: false, people: None }
+        Shadows { side_value, maps, drawn: None, summaries, tube, tube_mask, tube_tiles, mask: None, step: 1, plan, buffer_value, nearest, direction: None, sliding: false, part: 0.0, scene: 0, screen_clip: Default::default(), on_characters: false, people: None }
     }
 
     /// Draws the shadow map of this image (after `CharacterGpu::prepare`). False: no light or nobody in the scene, nothing to
     /// apply. Leaves the view `view_value` in place.
     pub fn prepare(&mut self, m: &Engine, choice: Choice, rows: u32, view_value: &Ambience, scenery_value: Option<(&SceneryAnime, &SceneryCharge, &RenderingState)>, state_value: &CharactersState, characters_value: &CharacterGpu) -> bool {
+        let scene = scenery_value.map_or(0, |c| std::ptr::from_ref(c.1) as usize);
+        if self.scene != scene { (self.scene, self.direction) = (scene, None); }
         let scenery_value = scenery_value.filter(|_| choice.of_scenery);
         if scenery_value.is_none() { self.drawn = None; if !choice.of_characters { return false; } }
-        let Some((wanted_value, part)) = light(state_value) else { self.direction = None; return false };
+        // Nobody in the picture: the scenery keeps the light it had.
+        let Some((wanted_value, part)) = light(state_value, self.direction).or(self.direction.map(|d| (d, self.part))) else { return false };
+        let part = if self.direction.is_some() { self.part + (part - self.part) * 0.1 } else { part };
+        self.part = part;
         // The light slides from one setting to the next; a clean jump (change of plane) is followed at once.
         // Less than two degrees apart: it stays, and the scenery map too.
         let to_value = match self.direction {
@@ -229,22 +254,18 @@ impl Shadows {
         // A crowd in the distance does not widen the map: it follows those the camera shows close up.
         let pres = seen_value.iter().map(|v| v.1).fold(f32::INFINITY, f32::min);
         seen_value.retain(|v| v.1 <= pres * 4.0 + 20.0);
-        if seen_value.is_empty() { return false; }
-        let n = seen_value.len() as f32;
-        let center: V = std::array::from_fn(|k| seen_value.iter().map(|v| v.0[k]).sum::<f32>() / n);
-        let gap = seen_value.iter().map(|v| { let d: V = std::array::from_fn(|k| v.0[k] - center[k]); dot(d, d).sqrt() }).fold(0.0, f32::max);
-        let setback: V = std::array::from_fn(|k| center[k] - oeil[k]);
-        // Steps: the size of the texels does not change at each camera movement.
-        const MIN: f32 = 16.0;
-        let zone = (dot(setback, setback).sqrt() * 1.3).max(gap * 1.5).clamp(MIN, 400.0);
-        let radius_value = MIN * 1.25f32.powi(((zone * 1.1 / MIN).ln() / 1.25f32.ln()).ceil() as i32);
-        // What is very high up (vault, bridge, tower) does not cover the whole scene.
-        let top_value = radius_value.min(55.0);
+        if seen_value.is_empty() && scenery_value.is_none() { return false; }
+        // Scenery: its shadows depend on the scenery alone, never on who is there or on where the camera stands. The frame always has
+        // the same size and no roof, and moves by whole texels in front of the camera: what it shows stays the same to the texel.
+        let handheld = self.side_value <= 1024;
+        let radius_value = if handheld { FRAME / 2.0 } else { FRAME };
+        let forward = unit([camera.m[0][2], camera.m[1][2], camera.m[2][2]]);
+        let zone = radius_value * 1.5;
+        let center: V = std::array::from_fn(|k| oeil[k] + forward[k] * zone * 0.6);
         let direction_value = dot(camera.m[0], cross(camera.m[1], camera.m[2])).signum();
         let (ax, ay) = axes(to_value, direction_value);
-        // Scenery: the frame moves by large steps, a map is used again as long as it does not move.
         let texel = 2.0 * radius_value / self.side_value as f32;
-        let sun_value = frame_value(to_value, (ax, ay), center, radius_value, top_value, radius_value * 1.5, texel * (self.side_value / 16) as f32);
+        let sun_value = frame_value(to_value, (ax, ay), center, radius_value, DEEP, DEEP, texel * (self.side_value / 16) as f32);
         // Characters: a frame tight around their bones.
         let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
         for (_, _, i) in &seen_value {
@@ -324,12 +345,12 @@ impl Shadows {
         let force = (part * 1.25).clamp(0.45, 0.85) * [0.6, 1.0, 1.3][choice.force.min(2) as usize];
         let force = force.min(1.0);
         // The shadows of the scenery on itself are already partly painted into its textures; a tiny relief of it (lip, fold) casts none.
-        let of_scenery = |sheet: &Sheet, used: bool| if used { Map::new(&sun_value, sheet.side, radius_value, top_value + radius_value * 1.5, 1.8, 0.5) } else { Map::UNUSED };
+        let of_scenery = |sheet: &Sheet, used: bool| if used { Map::new(&sun_value, sheet.side, radius_value, 2.0 * DEEP, 1.8, 0.5) } else { Map::UNUSED };
         let scenery = of_scenery(&self.maps[0], scenery_value.is_some());
         let moving = of_scenery(&self.maps[2], scenery_value.is_some() && self.drawn.as_ref().is_some_and(|d| !d.moving.is_empty()));
         // Characters: shadows start right under the feet, unless their own folds would show.
         let actors = actors.map_or(Map::UNUSED, |(sun, radius, height)| Map::new(&sun, self.maps[1].side, radius, height, if choice.on_characters { 1.8 } else { 0.3 }, 1.0));
-        let u = Setting { world: world.matrix(), maps: [scenery, actors, moving], to_value: [to_value[0], to_value[1], to_value[2], force], tint: [0.26, 0.28, 0.36, 0.0], zone: [center[0], center[1], center[2], zone],
+        let u = Setting { world: world.matrix(), maps: [scenery, actors, moving], to_value: [to_value[0], to_value[1], to_value[2], force], tint: [0.26, 0.28, 0.36, 0.0], zone: [oeil[0], oeil[1], oeil[2], zone],
             z: [a, clip[3][2] - a * clip[3][3], choice.on_characters as u8 as f32, if self.tube_mask.is_some() { self.step as f32 } else { 0.0 }] };
         m.file.write_buffer(&self.buffer_value, 0, crate::bytes_value(std::slice::from_ref(&u)));
         true

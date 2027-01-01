@@ -18,6 +18,8 @@ pub static ENEMIES: AtomicU16 = AtomicU16::new(100);
 pub static ENEMY_HP: AtomicU16 = AtomicU16::new(100);
 /// Gil won in battle, in percent.
 pub static GIL: AtomicU16 = AtomicU16::new(100);
+/// Pace of the letters in the text boxes that no voice reads, in percent.
+pub static TEXT_SPEED: AtomicU16 = AtomicU16::new(100);
 /// The cheats that are only on or off, in the order of `Cheat`.
 pub static CHEATS: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
 /// Sigils of the celestial weapons, in the order of `SIGILS`, one bit each: those that the party has, those to give.
@@ -35,6 +37,7 @@ pub enum Cheat { /** The party loses no HP in battle. */ Invincible, /** Spells 
     /** Al Bhed is shown as if every primer had been found. */ AlBhed }
 
 pub const TO_CONV_ALBHED_WORD: u32 = 0x0020_21f8;
+pub const TO_TEXT_SCROLL_TICK: u32 = 0x0020_3fc0;
 pub const MS_BATTLE_ENCOUNT_EXE: u32 = 0x001a_e658;
 pub const MS_MENU_CHECK_LOOK: u32 = 0x001d_c100;
 pub const MS_BTL_GET_TERM: u32 = 0x001d_c888;
@@ -47,6 +50,35 @@ pub fn encounter(c: &mut Ctx) {
         p => c.set_f(12, c.f(12) * p as f32 / 100.0),
     }
     original(c, MS_BATTLE_ENCOUNT_EXE);
+}
+
+/// `TOTextScrollTick(window)`: reveals the next letters of a text box, or counts down the pause written in the text.
+/// The subtitles of a voice keep their pace: they are the boxes that the game's own "subtitles" option can hide.
+pub fn text_scroll(c: &mut Ctx) {
+    const SPEED: usize = 0x9c;
+    let (pace, window) = (TEXT_SPEED.load(Relaxed) as u32, c.u32(A0));
+    let at = (window & 0x01ff_ffff) as usize;
+    if pace == 100 || at + SPEED + 4 > c.ram.len() || subtitle(&c.ram[at..]) { return original(c, TO_TEXT_SCROLL_TICK); }
+    if pace > 100 {
+        for _ in 0..pace / 100 {
+            c.set32(A0, window);
+            original(c, TO_TEXT_SCROLL_TICK);
+        }
+        return;
+    }
+    // A speed of zero shows the whole page at once.
+    let speed: [u8; 4] = c.ram[at + SPEED..at + SPEED + 4].try_into().unwrap();
+    let slow = match u32::from_le_bytes(speed) { 0 => 0, v => (v * pace / 100).max(1) };
+    write(&mut c.ram, at + SPEED, &slow.to_le_bytes());
+    original(c, TO_TEXT_SCROLL_TICK);
+    write(&mut c.ram, at + SPEED, &speed);
+}
+
+/// Is this message window the subtitle of a voice? Same rule as `TODrawMessageWindow`, Al Bhed voices included.
+fn subtitle(window: &[u8]) -> bool {
+    let half = |at: usize| u16::from_le_bytes([window[at], window[at + 1]]);
+    let (kind, always_drawn, font) = (half(0x08), half(0x0c), half(0x1a));
+    kind == 2 && matches!(font, 1 | 3) && always_drawn == 0
 }
 
 /// `TOConvAlbhedWord(letter, result)`: a letter of an Al Bhed sentence, translated if its primer has been found. The primers
@@ -274,6 +306,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_subtitles_of_a_voice_keep_their_pace() {
+        let window = |kind: u8, always_drawn: u8, font: u8| { let mut w = [0u8; 0x20]; (w[0x08], w[0x0c], w[0x1a]) = (kind, always_drawn, font); w };
+        assert!(subtitle(&window(2, 0, 1)) && subtitle(&window(2, 0, 3)));
+        assert!(!subtitle(&window(2, 1, 1)) && !subtitle(&window(2, 0, 0)) && !subtitle(&window(0, 0, 1)));
+    }
+
+    #[test]
     fn script_numbers_change_and_come_back() {
         let mut ram = vec![0u8; 0x0200_0000];
         let (script, code) = (0x0100_0000usize, 0x40usize);
@@ -294,7 +333,7 @@ mod tests {
     /// A replacement that calls the original without being in this list calls itself for ever.
     #[test]
     fn originals_are_reached() {
-        for a in [TO_CONV_ALBHED_WORD, MS_BATTLE_ENCOUNT_EXE, MS_MENU_CHECK_LOOK, MS_BTL_GET_TERM, MS_CALC_DAMAGE_COMMAND] {
+        for a in [TO_TEXT_SCROLL_TICK, TO_CONV_ALBHED_WORD, MS_BATTLE_ENCOUNT_EXE, MS_MENU_CHECK_LOOK, MS_BTL_GET_TERM, MS_CALC_DAMAGE_COMMAND] {
             assert!(crate::engine_hooks::OBSERVED.contains(&a), "{a:#x}");
         }
     }

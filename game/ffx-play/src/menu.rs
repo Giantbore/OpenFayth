@@ -40,8 +40,8 @@ impl Group {
             Group::Shadows => vec![Shadows],
             Group::Font => (0..3).map(FontScope).collect(),
             Group::Difficulty => vec![Enemies, EnemyHp, Damage, Defense, Encounters, Sensor],
-            Group::Tempo if choice().mods.speed != 100 => vec![Speed, SpeedMusic, SpeedEffects, Buttons, Skip],
-            Group::Tempo => vec![Speed, Buttons, Skip],
+            Group::Tempo if choice().mods.speed != 100 => vec![Speed, SpeedMusic, SpeedEffects, Buttons, TextSpeed, Skip],
+            Group::Tempo => vec![Speed, Buttons, TextSpeed, Skip],
             Group::Cheats => [Gil, Ap, ApAll].into_iter().chain((0..Mods::NONE.cheats.len()).map(Cheat)).collect(),
             Group::Sigils => (0..SIGILS).map(Sigil).collect(),
         }
@@ -58,7 +58,7 @@ impl Group {
             Group::Font => return format!("{} / 3", c.font_scope.iter().filter(|v| **v).count()),
             Group::Difficulty => [c.mods.enemies != none.enemies, c.mods.enemy_hp != none.enemy_hp, c.mods.damage != none.damage, c.mods.defense != none.defense, c.mods.encounters != none.encounters, c.mods.sensor].iter().filter(|v| **v).count(),
             Group::Cheats => [c.mods.gil != none.gil, c.mods.ap != none.ap, c.mods.ap_all].iter().filter(|v| **v).count() + c.mods.cheats.iter().filter(|v| **v).count(),
-            Group::Tempo => [c.mods.speed != none.speed, c.mods.skip_value].iter().filter(|v| **v).count(),
+            Group::Tempo => [c.mods.speed != none.speed, c.mods.text_speed != none.text_speed, c.mods.skip_value].iter().filter(|v| **v).count(),
         };
         match changed {
             0 => pick(["Origine", "Original", "Original", "Originale", "Original"]).into(),
@@ -86,7 +86,7 @@ enum Line {
     LanguageValue,
     /// Language of the game's texts (language packs).
     TextLanguage,
-    DetailedModels, Encounters, Sensor, Enemies, EnemyHp, Damage, Defense, Ap, ApAll, Gil, /** Index in `Mods::cheats`. */ Cheat(usize), /** Sigil to give: bit in `mods::SIGILS_OWNED`. */ Sigil(usize), Skip, Speed, Buttons,
+    DetailedModels, Encounters, Sensor, Enemies, EnemyHp, Damage, Defense, Ap, ApAll, Gil, TextSpeed, /** Index in `Mods::cheats`. */ Cheat(usize), /** Sigil to give: bit in `mods::SIGILS_OWNED`. */ Sigil(usize), Skip, Speed, Buttons,
     /// Folder of the memory card.
     SavesFolder,
     /// Saves of other versions of the game.
@@ -123,7 +123,7 @@ fn next_in(values: &[u16], current: u16, notch: &dyn Fn(usize, usize) -> usize) 
 }
 
 /// Percentage shown as a multiplier: 150 -> « × 1.5 ».
-fn times(percent: u16) -> String { if percent % 100 == 0 { format!("× {}", percent / 100) } else { format!("× {}.{}", percent / 100, percent % 100 / 10) } }
+fn times(percent: u16) -> String { if percent % 100 == 0 { format!("× {}", percent / 100) } else { format!("× {}.{}", percent / 100, format!("{:02}", percent % 100).trim_end_matches('0')) } }
 
 /// Name and explanation of a cheat, in the order of `Mods::cheats`.
 fn cheat(k: usize) -> (&'static str, &'static str) {
@@ -539,6 +539,7 @@ impl Menu {
             Line::DetailedModels => c.mods.detailed = !c.mods.detailed,
             Line::Sensor => c.mods.sensor = !c.mods.sensor,
             Line::ApAll => c.mods.ap_all = !c.mods.ap_all,
+            Line::TextSpeed => c.mods.text_speed = next_in(&Mods::TEXT_SPEEDS, c.mods.text_speed, &notch),
             Line::Gil => c.mods.gil = next_in(&Mods::MULTIPLIERS, c.mods.gil, &notch),
             Line::Cheat(k) => c.mods.cheats[*k] = !c.mods.cheats[*k],
             Line::Damage => c.mods.damage = next_in(&Mods::MULTIPLIERS, c.mods.damage, &notch),
@@ -839,6 +840,8 @@ impl Menu {
                 pick(["Maintenir \u{e001} une seconde : écran noir jusqu'à la suite du jeu.", "Hold \u{e001} for one second: black screen until play resumes.", "\u{e001} 1 s halten: schwarzes Bild bis zum Weiterspielen.", "Tieni \u{e001} 1 s: schermo nero fino al gioco.", "Mantén \u{e001} 1 s: pantalla negra hasta seguir jugando."]), true),
             Line::Speed => (pick(["Accélérer le jeu", "Speed up the game", "Spiel beschleunigen", "Accelera il gioco", "Acelerar el juego"]), c.mods.speed_name().into(),
                 pick(["Se déclenche en jeu avec la combinaison ci-dessous.", "Toggled in game with the button combo below.", "Im Spiel mit der Tastenkombination unten.", "Si attiva in gioco con la combinazione qui sotto.", "Se activa jugando con la combinación de abajo."]), true),
+            Line::TextSpeed => (pick(["Vitesse du texte", "Text speed", "Textgeschwindigkeit", "Velocità del testo", "Velocidad del texto"]), times(c.mods.text_speed),
+                pick(["Dialogues sans voix seulement : les scènes doublées ne changent pas.", "Dialogue without a voice only: voiced scenes do not change.", "Nur Dialoge ohne Stimme: vertonte Szenen bleiben gleich.", "Solo dialoghi senza voce: le scene doppiate non cambiano.", "Solo diálogos sin voz: las escenas dobladas no cambian."]), true),
             Line::SpeedMusic => (pick(["– Musique", "– Music", "– Musik", "– Musica", "– Música"]),
                 if c.mods.fast_music { pick(["vitesse normale", "normal speed", "normales Tempo", "velocità normale", "velocidad normal"]) } else { pick(["accélérée", "sped up", "beschleunigt", "accelerata", "acelerada"]) }.into(),
                 pick(["La musique de fond pendant l'accélération.", "The background music while the game is sped up.", "Die Hintergrundmusik während der Beschleunigung.", "La musica di sottofondo durante l'accelerazione.", "La música de fondo durante la aceleración."]), true),

@@ -143,6 +143,9 @@ pub struct Spu {
     pub film_gain: i32,
     /// Voices of the music, one bit each.
     pub music: u64,
+    /// Voices that speak, one bit each, and what they said since the last time it was taken (mono, before any volume).
+    pub speakers: u64,
+    pub speech: Vec<f32>,
     /// The music is mixed apart (see `Driver::music_apart`): `Some(false)` leaves its voices still during this block.
     pub apart: Option<bool>,
     /// Echo of the music mixed apart.
@@ -151,7 +154,7 @@ pub struct Spu {
 
 impl Default for Spu {
     fn default() -> Self {
-        Spu { ram: vec![0; RAM_SIZE_VALUE], cores: Default::default(), volumes: Volumes::Reference, reverberation: false, gains: [0x8000; 2 * VOICE_PER_CORE], film_gain: 0x8000, music: 0, apart: None, apart_reverb: Default::default() }
+        Spu { ram: vec![0; RAM_SIZE_VALUE], cores: Default::default(), volumes: Volumes::Reference, reverberation: false, gains: [0x8000; 2 * VOICE_PER_CORE], film_gain: 0x8000, music: 0, speakers: 0, speech: Vec::new(), apart: None, apart_reverb: Default::default() }
     }
 }
 
@@ -242,6 +245,9 @@ impl Spu {
         let mut prec = [0i32; BLOCK];
         let mut noise = [0i32; BLOCK];
         let vols = self.volumes;
+        if self.speech.len() > 48_000 { self.speech.clear(); } // nobody listens
+        let said = self.speech.len();
+        if self.speakers != 0 { self.speech.resize(said + n, 0.0); }
         for ci in 0..2 {
             let c = &mut self.cores[ci];
             let mut sec = [[[0i32; BLOCK]; 2]; 2];
@@ -267,6 +273,9 @@ impl Spu {
                     c.endx |= bit;
                 }
                 c.voice_value[i] = v;
+                if self.speakers >> (ci * VOICE_PER_CORE + i) & 1 != 0 {
+                    for (d, s) in self.speech[said..].iter_mut().zip(&mono) { *d += *s as f32; }
+                }
                 let (sec, eff) = (&mut sec[music as usize], &mut eff[music as usize]);
                 let add_value = |bus: &mut [i32; BLOCK], g: i32| {
                     for (d, s) in bus[..n].iter_mut().zip(&mono[..n]) {

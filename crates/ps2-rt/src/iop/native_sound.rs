@@ -2,9 +2,9 @@
 //! Active by default, `FFX_NATIVE_SOUND=0` keeps the old one; a snapshot recorded with the native sound (block "SONN") also activates it.
 use super::lle::IopLle;
 use ffx_assets::disc_image::DiscValue;
-use ffx_sound::Driver;
+use ffx_sound::{speech::{Listener, Mouth}, Driver};
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering::Relaxed}, LazyLock};
+use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering::Relaxed}, LazyLock, Mutex};
 
 /// Stereo samples of one VBlank (48 kHz, 50 Hz).
 const PER_VBL: usize = 2 * 960;
@@ -75,6 +75,25 @@ pub static FAST_EFFECTS_CUT: AtomicBool = AtomicBool::new(false);
 /// one to the other without a hole or a repeat.
 const MUSIC_READY: usize = 8640;
 
+/// Shape of the speaking mouth at each of the last VBlanks, latest last; `None` when no voice was playing.
+static MOUTHS: Mutex<([Option<Mouth>; MOUTH_DELAY + 1], Option<Listener>)> = Mutex::new(([None; MOUTH_DELAY + 1], None));
+/// The sound waits about 180 ms before the speakers, the picture two or three VBlanks; lips lead the sound a little.
+const MOUTH_DELAY: usize = 6;
+
+/// Mouth of the voice that the player hears now, if one is playing.
+pub fn mouth() -> Option<Mouth> { MOUTHS.lock().unwrap_or_else(|e| e.into_inner()).0[0] }
+
+/// Somebody draws lips: without the detailed models nothing is listened to.
+pub static LIPS: AtomicBool = AtomicBool::new(false);
+
+fn listen(p: &mut Driver) {
+    let mut speech = std::mem::take(&mut p.spu.speech);
+    if !LIPS.load(Relaxed) { speech.clear(); }
+    let (last, listener) = &mut *MOUTHS.lock().unwrap_or_else(|e| e.into_inner());
+    last.rotate_left(1);
+    last[MOUTH_DELAY] = if speech.is_empty() { *listener = None; None } else { Some(listener.get_or_insert_default().listen(&speech)) };
+}
+
 /// One sound VBlank; returns the writes to make in the game's RAM.
 pub fn turn(p: &mut Driver) -> Vec<(usize, Vec<u8>)> {
     let mut pcm = [0i16; PER_VBL];
@@ -94,6 +113,7 @@ pub fn turn(p: &mut Driver) -> Vec<(usize, Vec<u8>)> {
     p.rule_gains(rest);
     let mut music = Vec::new();
     p.render(&mut pcm, &mut music);
+    listen(p);
     if general != 0x8000 {
         pcm.iter_mut().chain(&mut music).for_each(|s| *s = ((i32::from(*s) * general) >> 15) as i16);
     }

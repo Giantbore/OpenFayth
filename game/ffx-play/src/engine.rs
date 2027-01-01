@@ -298,7 +298,7 @@ impl Tracking2 {
         // White logo: under the drawing, where the eye is. Title screen: at the top, away from its texts.
         let y = if logo.is_some() { 300.0 } else { 4.0 };
         // On the title screen, away from the text of a corner too: 4:3 has no room for both on the same side.
-        let g = match fps.map(|f| f.corners[0][0] < 256.0) { Some(left) if logo.is_none() => if left { 506.0 - width } else { 6.0 }, _ => 256.0 - width / 2.0 };
+        let g = match fps.map(on_the_left) { Some(left) if logo.is_none() => if left { 506.0 - width } else { 6.0 }, _ => 256.0 - width / 2.0 };
         let (d, b) = (g + width, y + 19.6);
         Some(ElementInterface { atlas, corners: [[g, y], [d, y], [g, b], [d, b]], uv: [0.0, 0.0, 1.0, 1.0], colors: [[128, 128, 128, (strength * 64.0) as u8]; 4],
             blend_value: interface::BlendInterface::Alpha, slice_value: interface::FULL_SCREEN, sharp_edges: false, depth_value: (0.0, false), fixed: false })
@@ -385,7 +385,12 @@ const MENU_OPEN: u32 = 0x0032_3950;
 const BATTLE_STATE: usize = 0x0031_7300;
 const REQUEST_BATTLE: usize = 0x0031_7302;
 
+/// Side of a corner's text: by its middle, since a long text starts before the middle of the picture on either side.
+fn on_the_left(q: &ElementInterface) -> bool { q.corners[0][0] + q.corners[1][0] < 512.0 }
+
 fn reading(tracking: &mut Tracking2, characters_value: &mut TrackingCharacters, speed: &str, choice: &Choice) -> Option<ImageState> {
+    ps2_rt::iop::native_sound::LIPS.store(ffx_engine::characters::detailed::wanted(), std::sync::atomic::Ordering::Relaxed);
+    ffx_engine::characters::detailed::hear(ps2_rt::iop::native_sound::mouth().map(|m| [m.open, m.round, m.wide]));
     // SAFETY: `pose_ram` receives the memory of the game context, which lives until the end of the process.
     let ram = RAM.get().map(|&(start_data, size_value)| unsafe { std::slice::from_raw_parts(start_data as *const u8, size_value) })?;
     let (backgrounds, mut texts) = tracking.reading(ram);
@@ -1021,7 +1026,7 @@ fn loop_value(received: mpsc::Receiver<Request>, window: Option<Display>, progre
         // FPS: at the edge of the displayed picture, which overflows the interface in 16:9. Removed before keeping the scene: a pause
         // redraws others.
         if let (Some(q), true) = (&mut fps[0], d.choice.wide_value) {
-            let edge = (ffx_engine::WIDTH_169 as f32 - 512.0) / 2.0 * if q.corners[0][0] < 256.0 { -1.0 } else { 1.0 };
+            let edge = (ffx_engine::WIDTH_169 as f32 - 512.0) / 2.0 * if on_the_left(q) { -1.0 } else { 1.0 };
             for c in &mut q.corners { c[0] += edge; }
         }
         // 4:3 picture on a 16:9 screen: these wait for the whole screen (`whole`), below.

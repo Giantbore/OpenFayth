@@ -184,6 +184,26 @@ pub fn regions(l: &Batch) -> [(u32, u32, bool); 2] {
     [axis_value(c & 3, c >> 4 & 0x3ff, c >> 14 & 0x3ff, l.tex0.width_value()), axis_value(c >> 2 & 3, c >> 24 & 0x3ff, c >> 34 & 0x3ff, l.tex0.height_value())]
 }
 
+/// Gives the texels that are not seen the colour of the nearest one that is. Cut-out pictures (distant huts, foliage) were
+/// painted on a plain colour, a red one in Kilika; the filters mix it into the edges, as an outline that the PS2 was too coarse to show.
+/// Done once, at loading.
+fn hide_background(i: &mut Image) {
+    let (w, h) = (i.width_value as usize, i.height_value as usize);
+    let seen = |c: &[u8]| c[3] != 0;
+    if i.rgba.len() != 4 * w * h || i.rgba.chunks_exact(4).all(seen) { return; }
+    let mut done: Vec<bool> = i.rgba.chunks_exact(4).map(seen).collect();
+    let mut queue: std::collections::VecDeque<usize> = (0..w * h).filter(|&k| done[k]).collect();
+    while let Some(k) = queue.pop_front() {
+        let (x, y) = (k % w, k / w);
+        let around = [(x > 0).then(|| k - 1), (x + 1 < w).then(|| k + 1), (y > 0).then(|| k - w), (y + 1 < h).then(|| k + w)];
+        for n in around.into_iter().flatten() {
+            if std::mem::replace(&mut done[n], true) { continue; }
+            i.rgba.copy_within(4 * k..4 * k + 3, 4 * n);
+            queue.push_back(n);
+        }
+    }
+}
+
 /// Extracts a region: it becomes a texture in its own right, repeated or clamped by the GPU.
 fn slice_value(i: &Image, [x, y]: [(u32, u32, bool); 2]) -> Image {
     if (x.1, y.1) == (i.width_value, i.height_value) { return Image { width_value: i.width_value, height_value: i.height_value, rgba: i.rgba.clone(), key_value: i.key_value, name_value: None }; }
@@ -314,7 +334,9 @@ pub fn prepare(geometry: &[u8], textures: &[u8]) -> Result<MapReady, String> {
                 sheets.entry(key_value).or_insert_with(|| decode(t, textures, &blocks, palettes)).as_ref()
                     .map(|i| {
                         let name_value = pack.as_ref().and_then(|k| pack_name(t, textures, &blocks, palettes, r).filter(|n| k.contains_value(n)));
-                        p.images.push(Image { name_value, ..slice_value(i, r) });
+                        let mut image = Image { name_value, ..slice_value(i, r) };
+                        hide_background(&mut image);
+                        p.images.push(image);
                         p.images.len() - 1
                     })
             })
@@ -393,6 +415,14 @@ mod trials {
     fn edges_opposite() {
         // 4x2: last light column, identical rows.
         let line_value = [10u8, 10, 10, 128, 10, 10, 10, 128, 10, 10, 10, 128, 200, 200, 200, 128];
+        // An unseen red texel takes the colour of its neighbour and stays unseen; a picture with nothing to see is left alone.
+        let picture = |rgba: Vec<u8>| super::Image { width_value: 3, height_value: 1, rgba, key_value: Default::default(), name_value: None };
+        let mut cut = picture([[255, 0, 0, 0], [255, 0, 0, 0], [9, 8, 7, 128]].concat());
+        super::hide_background(&mut cut);
+        assert_eq!(cut.rgba, [[9, 8, 7, 0], [9, 8, 7, 0], [9, 8, 7, 128]].concat());
+        let mut empty = picture([255, 0, 0, 0].repeat(3));
+        super::hide_background(&mut empty);
+        assert_eq!(empty.rgba, [255, 0, 0, 0].repeat(3));
         let i = super::Image { width_value: 4, height_value: 2, rgba: [line_value, line_value].concat(), key_value: Default::default(), name_value: None };
         assert_eq!((super::join_value(&i, 0), super::join_value(&i, 1)), (false, true));
     }

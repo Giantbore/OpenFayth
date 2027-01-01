@@ -279,16 +279,15 @@ pub fn count_a_countdown_and_output(c: &mut Ctx) {
     return_value(c);
 }
 
-/// `FUN_00160828` @ 0x00160828..0x00160868 — chooses an exit according to a state.
+/// `FUN_00160828` @ 0x00160828..0x00160868 — `chr_texanim_main`: moves the painted eyes and expressions of a character.
 ///
-/// - Inputs: a0 (only the product `a0 * 48` goes into `lo`, not observable).
-/// - Output: `j 00161da0` if `lb(0x0078d8d5) == 0`, `j 00161040` if == 1,
+/// - Inputs: a0 = entry of the table, 48 bytes each (the three-operand `mult` also writes its product to a register).
+/// - Output: `j 00161da0` if the version of the entry (byte 13) is 0, `j 00161040` if it is 1,
 ///   return otherwise. The jumps are tail calls (`ra` unchanged).
-/// - Origin: script state table (d2).
 pub fn chosen_output_per_state_script(c: &mut Ctx) {
     // `addiu v0,zero,1` is in the delay slot of the `beq`: v0 = 1.
     c.set32(V0, 1);
-    let state_value = c.lb(BASE_STATES_78D8C8.wrapping_add(13));
+    let state_value = c.lb(BASE_STATES_78D8C8.wrapping_add(c.u32(A0).wrapping_mul(48)).wrapping_add(13));
     if state_value == 0 {
         c.jump = ps2_rt::OptAddr::Some(FN_OUTPUT_161DA0);
     } else if state_value == 1 {

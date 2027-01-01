@@ -17,6 +17,7 @@ use ffx_models::{format::Model, skin::{influences, product, product_single, Mat4
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 pub mod detailed;
+mod face;
 
 // --- EE addresses (PAL decompilation, config/symbol_addrs.txt) ---
 const ACTORS_POINTER_ADDRESS: u32 = 0x0030_0664; // g_ChrPool
@@ -646,8 +647,8 @@ impl SourceTexture<'_> {
     }
 }
 
-/// Current layers for image `rank` of the actor, in the order the game lays them.
-fn layers_value(ram: &[u8], actor: u32, rank: u16) -> Vec<Layer<&[u8]>> {
+/// Channels of the actor's texture animation that lay an image now: (animation header, channel, its image).
+fn channels_shown(ram: &[u8], actor: u32) -> Vec<(u32, u32, u32)> {
     let animation = u32_(ram, actor + ACTOR_RANK_ANIMATION);
     if u32_(ram, actor + ACTOR_TEXTURE_ANIMATED) == 0 || u64_(ram, actor + ACTOR_FLAGS) & FLAG_TEXTURE_ANIMATED == 0 || animation >= 64 { return vec![]; }
     let a = ANIMATIONS_ADDRESS + animation * ANIMATION_SIZE;
@@ -663,7 +664,13 @@ fn layers_value(ram: &[u8], actor: u32, rank: u16) -> Vec<Layer<&[u8]>> {
     (0..count_data).filter_map(|i| {
         let c = channels + i * CHANNEL_SIZE;
         let source = u32_(ram, c);
-        if u8_(ram, table + i) == 0xff || source == 0 || u16_(ram, c + 0x1e) != 0 || u16_(ram, c + 0x1c) == CHANNEL_SCROLLING || u16_(ram, c + 0x20) != rank { return None; }
+        (u8_(ram, table + i) != 0xff && source != 0 && u16_(ram, c + 0x1e) == 0 && u16_(ram, c + 0x1c) != CHANNEL_SCROLLING).then_some((header, c, source))
+    }).collect()
+}
+
+/// Current layers for image `rank` of the actor, in the order the game lays them.
+fn layers_value(ram: &[u8], actor: u32, rank: u16) -> Vec<Layer<&[u8]>> {
+    channels_shown(ram, actor).into_iter().filter(|&(_, c, _)| u16_(ram, c + 0x20) == rank).filter_map(|(_, c, source)| {
         let [x, y, width_value, height_value] = [8, 0xa, 0xc, 0xe].map(|d| u16_(ram, c + d) as usize);
         if width_value == 0 { return None; }
         Some(Layer { x, y, width_value, texels: slice_value(ram, source + 0x20, width_value * height_value)? })
@@ -995,7 +1002,7 @@ pub fn reading(ram: &[u8], tracking: &mut TrackingCharacters) -> CharactersState
         let mut instance = reading_instance(ram, actor, rank, id, &plan, textures);
         let recompute = recomputed.iter().position(|&a| a == actor).map(|k| recomputed.swap_remove(k)).is_some();
         instance.normals = normals_actor(ram, &mut tracking.normals, actor, id, &plan, &instance.os, recompute, image);
-        detailed::dress(ram, actor, &plan, &mut instance, &mut tracking.detailed, &mut tracking.last_id, &mut state_value);
+        detailed::dress(ram, actor, &plan, &mut instance, &mut tracking.detailed, &mut tracking.last_id, &mut state_value, image);
         state_value.instances.push(instance);
     }
     // Actor hidden in the meantime: keeps its request; list bounded by the number of actors.

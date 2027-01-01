@@ -681,7 +681,7 @@ thread_local! { static ORIGINAL: std::cell::Cell<u32> = const { std::cell::Cell:
 /// Original function currently being called through its observed version.
 pub fn ignored(address_value: u32) -> bool { ORIGINAL.get() == address_value }
 /// Observed then run as they are: never held back by the dispatcher.
-pub const OBSERVED: [u32; 35] = [help_pages::LOAD_SHAPES, help_pages::LOAD_PICTURE, help_pages::SHAPE, help_pages::PICTURE, help_pages::FRAME, SCREEN_CHARACTERS, FAR_CHARACTERS, WINDOWS_MESSAGE, WINDOWS_BATTLE, ffx_engine::characters::CH_DRAW_MAIN_SITUATION, ripples::DRAWING_MIST, refraction::DRAWING_REFRACTION, spells::OP_OVL_EFFECT_INIT, spells::OP_OEF2_TEXTURE_LOAD, spells::OP_OEF2_CLUT_LOAD, crate::mods::MS_BATTLE_ENCOUNT_EXE, crate::mods::TO_CONV_ALBHED_WORD, crate::mods::MS_MENU_CHECK_LOOK, crate::mods::MS_BTL_GET_TERM, crate::mods::MS_CALC_DAMAGE_COMMAND, ATEL_STREAM_SEEK, AUDIO_DMA, EFFECTS_VIEW, SCENERY_VIEW, OBJECTS_VIEW, LEAVES_VIEW, TO_SEQ_GET_POINT, COUNTERS_SNAPSHOT, PPP_FP_LOOP, PPP_POBJECT_CON2, PPP_DELETE_POBJECT, spells::YI_RECT_TO_OMD, spells::YI_POLY_TEX_MAP_XZ, battle_lines::OPUS_MDC_BREAK_CALC_DRAW,
+pub const OBSERVED: [u32; 36] = [crate::mods::TO_TEXT_SCROLL_TICK, help_pages::LOAD_SHAPES, help_pages::LOAD_PICTURE, help_pages::SHAPE, help_pages::PICTURE, help_pages::FRAME, SCREEN_CHARACTERS, FAR_CHARACTERS, WINDOWS_MESSAGE, WINDOWS_BATTLE, ffx_engine::characters::CH_DRAW_MAIN_SITUATION, ripples::DRAWING_MIST, refraction::DRAWING_REFRACTION, spells::OP_OVL_EFFECT_INIT, spells::OP_OEF2_TEXTURE_LOAD, spells::OP_OEF2_CLUT_LOAD, crate::mods::MS_BATTLE_ENCOUNT_EXE, crate::mods::TO_CONV_ALBHED_WORD, crate::mods::MS_MENU_CHECK_LOOK, crate::mods::MS_BTL_GET_TERM, crate::mods::MS_CALC_DAMAGE_COMMAND, ATEL_STREAM_SEEK, AUDIO_DMA, EFFECTS_VIEW, SCENERY_VIEW, OBJECTS_VIEW, LEAVES_VIEW, TO_SEQ_GET_POINT, COUNTERS_SNAPSHOT, PPP_FP_LOOP, PPP_POBJECT_CON2, PPP_DELETE_POBJECT, spells::YI_RECT_TO_OMD, spells::YI_POLY_TEX_MAP_XZ, battle_lines::OPUS_MDC_BREAK_CALC_DRAW,
     battle_lines::OPUS_ENCOUNT5_DRAW];
 pub(crate) fn original(c: &mut Ctx, address_value: u32) {
     ORIGINAL.set(address_value);
@@ -982,6 +982,7 @@ pub static TABLE: &[Rewritten] = &[
     Rewritten { address_value: ATEL_STREAM_SEEK, name_value: "Atel_StreamSeek", f: find_line_spoken },
     Rewritten { address_value: crate::mods::MS_BATTLE_ENCOUNT_EXE, name_value: "MsBattleEncountExe", f: crate::mods::encounter },
     Rewritten { address_value: crate::mods::TO_CONV_ALBHED_WORD, name_value: "TOConvAlbhedWord", f: crate::mods::al_bhed_letter },
+    Rewritten { address_value: crate::mods::TO_TEXT_SCROLL_TICK, name_value: "TOTextScrollTick", f: crate::mods::text_scroll },
     Rewritten { address_value: crate::mods::MS_MENU_CHECK_LOOK, name_value: "MsMenuCheckLook", f: crate::mods::sensor },
     Rewritten { address_value: crate::mods::MS_BTL_GET_TERM, name_value: "MsBtlGetTerm", f: crate::mods::battle_end },
     Rewritten { address_value: crate::mods::MS_CALC_DAMAGE_COMMAND, name_value: "MsCalcDamageCommand", f: crate::mods::damage },

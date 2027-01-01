@@ -6,6 +6,7 @@
 //! simple model and knows nothing of this.
 
 use super::*;
+use super::face::{Expression, Face, Features, Mouth, Move};
 use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock};
 
 /// Characters 1 to 8: Tidus, Yuna, Auron, Kimahri, Wakka, Lulu, Rikku, Seymour.
@@ -20,6 +21,7 @@ const ARCHIVE_TEXTURES: u32 = 0x18;
 const ARCHIVE_PLACES: u32 = 0x20; // named places of the body: ParamEntry[] (key, bone, offset)
 const ARCHIVE_COUNT_PLACES: u32 = 0x24;
 const PLACE_SIZE: u32 = 16;
+const PLACES_LIDS: [u16; 2] = [0x15, 0x16];
 const PLACE_JAW: u16 = 0x0d; // the bone that `Ch_Mouth` turns when the character speaks
 const ARCHIVE_REMAPS: u32 = 0x30;
 const ARCHIVE_COUNT_REMAPS: u32 = 0x34;
@@ -80,6 +82,7 @@ struct Detailed {
     /// Jaw, and the bone of the head that carries it. The game's table leaves it out: only its tip followed the simple jaw,
     /// and the characters spoke with their mouth closed.
     jaw: Option<(u16, u16)>,
+    face: Face,
     simple_bones: usize,
     simple_rest: OnceLock<Vec<Mat4>>,
     textures: Vec<TextureRaw>,
@@ -94,6 +97,7 @@ struct Detailed {
 }
 
 static WANTED: AtomicBool = AtomicBool::new(false);
+pub fn wanted() -> bool { WANTED.load(Relaxed) }
 static MODELS: OnceLock<Vec<Option<Detailed>>> = OnceLock::new();
 
 /// Turns the option on or off. The first time, the models are read in the background: the simple ones stay until then.
@@ -116,6 +120,9 @@ pub fn set(on: bool, disc: &str) {
         let _ = MODELS.set(models);
     });
 }
+
+/// Mouth of the voice that is being heard: opening, rounding, stretching, 0 to 1 each; `None` when no voice plays.
+pub fn hear(voice: Option<[f32; 3]>) { super::face::hear(voice); }
 
 fn multiply3(a: &Mat4, b: &Mat4) -> Mat4 {
     let mut m = product(a, b);
@@ -182,8 +189,10 @@ fn skinned(model: &Model, skin: &[Influence], bone: &dyn Fn(u16) -> Mat4) -> [f3
 }
 
 /// Jaw of a model: `places` is the table of its archive, of `count` entries.
-fn jaw_bone(ram: &[u8], places: u32, count: u32) -> Option<u16> {
-    (0..count.min(64)).map(|k| places + PLACE_SIZE * k).find(|&e| u16_(ram, e) & 0x3fff == PLACE_JAW).map(|e| u16_(ram, e + 2)).filter(|&b| b != 0)
+fn jaw_bone(ram: &[u8], places: u32, count: u32) -> Option<u16> { named_bone(ram, places, count, PLACE_JAW) }
+
+fn named_bone(ram: &[u8], places: u32, count: u32, name: u16) -> Option<u16> {
+    (0..count.min(64)).map(|k| places + PLACE_SIZE * k).find(|&e| u16_(ram, e) & 0x3fff == name).map(|e| u16_(ram, e + 2)).filter(|&b| b != 0)
 }
 
 fn point(p: [f32; 3], m: &Mat4) -> [f32; 3] { std::array::from_fn(|k| p[0] * m[0][k] + p[1] * m[1][k] + p[2] * m[2][k] + m[3][k]) }
@@ -228,7 +237,20 @@ impl Detailed {
                 if std::iter::successors(above(&bones, b), |&b| above(&bones, b)).take(bones.len()).any(|p| p == j) { bones[b as usize].drive = Drive::Parent; }
             }
         }
-        Some(Detailed { plan: Arc::new(plan), bones, order, jaw, simple_bones: remap.len(), simple_rest: OnceLock::new(), textures, additive, base_colors, reflection, cloth: OnceLock::new(), rest: world, without_bust: OnceLock::new() })
+        let mut face = Face::default();
+        if let Some((jaw, _)) = jaw {
+            let head = bones[jaw as usize].parent;
+            let place = |b: u16, top: u16| (0..3).map(|k| world[b as usize][3][k] - world[top as usize][3][k]).collect::<Vec<f32>>();
+            let below = |b: u16| std::iter::successors(above(&bones, b), |&b| above(&bones, b)).take(bones.len()).any(|p| p == head);
+            let places: Vec<(u16, [f32; 3])> = (0..bones.len() as u16).filter(|&b| below(b) && bones[b as usize].drive == Drive::Parent).map(|b| { let p = place(b, head); (b, [p[0], p[1], p[2]]) }).collect();
+            let mouth: Vec<_> = places.iter().filter(|p| bones[p.0 as usize].parent == jaw).copied().collect();
+            face = Face::new(&places, jaw, &mouth, id);
+            for name in PLACES_LIDS {
+                let Some(b) = named_bone(&ram, part(&ram, ARCHIVE_PLACES), u32_(&ram, FILE_ADDRESS + ARCHIVE_COUNT_PLACES), name) else { continue };
+                face.lids[if place(b, head)[0] > 0.0 { 0 } else { 1 }] = Some(b);
+            }
+        }
+        Some(Detailed { plan: Arc::new(plan), bones, order, face, jaw, simple_bones: remap.len(), simple_rest: OnceLock::new(), textures, additive, base_colors, reflection, cloth: OnceLock::new(), rest: world, without_bust: OnceLock::new() })
     }
 
     /// The bones that follow a joint of the simple model outside of the game's table: fingers and jaw.
@@ -292,7 +314,7 @@ impl Detailed {
     }
 
     /// Matrices of all the bones, from those of the simple model.
-    fn pose(&self, simple: &dyn Fn(u16) -> Mat4, fingers: &HashMap<u16, (u16, Finger)>, simple_rest: &[Mat4]) -> Vec<Mat4> {
+    fn pose(&self, simple: &dyn Fn(u16) -> Mat4, fingers: &HashMap<u16, (u16, Finger)>, simple_rest: &[Mat4], face: &[Move]) -> Vec<Mat4> {
         let mut world = vec![IDENTITY; self.bones.len()];
         for &b in &self.order {
             let bone = &self.bones[b as usize];
@@ -315,6 +337,15 @@ impl Detailed {
                         let r = multiply3(&multiply3(&own, &turned), &world[hand as usize]);
                         for i in 0..3 { m[i] = r[i]; }
                     }
+                    match face.iter().find(|f| f.bone == b) {
+                        // Opened by the game and by the voice: from one to the other without a jump.
+                        Some(f) if fingers.contains_key(&b) => if f.own > 0.0 {
+                            let voice = product(&f.matrix(), &product(&bone.local, &parent));
+                            for i in 0..3 { for j in 0..3 { m[i][j] += (voice[i][j] - m[i][j]) * f.own; } }
+                        },
+                        Some(f) => m = product(&f.matrix(), &m),
+                        None => {}
+                    }
                     m
                 }
             };
@@ -333,7 +364,7 @@ impl Detailed {
     /// The model without the triangles that lie nearest to the simple part `bust`; `other`: the part shown in its place.
     fn cut(&self, simple: &PlanModel, simple_rest: &[Mat4], fingers: &HashMap<u16, (u16, Finger)>, bust: usize, other: usize) -> PlanModel {
         // At rest the two models do not hold their arms alike: both are laid in the pose of the simple one.
-        let rest = self.pose(&|b| simple_rest.get(b as usize).copied().unwrap_or(IDENTITY), fingers, simple_rest);
+        let rest = self.pose(&|b| simple_rest.get(b as usize).copied().unwrap_or(IDENTITY), fingers, simple_rest, &[]);
         let places = |plan: &PlanModel, rest: &[Mat4]| -> Vec<Vec<[f32; 3]>> {
             let of = |b: u16| rest.get(b as usize).copied().unwrap_or(IDENTITY);
             let skin = influences(&plan.model, false);
@@ -498,10 +529,13 @@ fn lay_textures(ram: &mut [u8], s: u32) {
 
 /// Models already handed to the engine: identifiers of the model and of its textures; fingers found.
 #[derive(Default)]
-pub(super) struct Sent(HashMap<u16, (u32, Vec<u32>, HashMap<u16, (u16, Finger)>)>, /** The same, for the models without their bust. */ HashMap<u16, u32>);
+pub(super) struct Sent(HashMap<u16, (u32, Vec<u32>, HashMap<u16, (u16, Finger)>)>, /** The same, for the models without their bust. */ HashMap<u16, u32>,
+    /** Face of each actor: picture at which it was last drawn, expression, mouth. */ HashMap<u32, (u64, Features, Mouth)>);
+/// Pictures after which an actor that comes back takes its new expression at once.
+const FACE_FORGOTTEN: u64 = 10;
 
 /// Puts the detailed model on an actor that is about to be drawn. Outputs: false if the actor keeps its simple model.
-pub(super) fn dress(ram: &[u8], actor: u32, simple: &PlanModel, instance: &mut InstanceState, sent: &mut Sent, last_id: &mut u32, state: &mut CharactersState) -> bool {
+pub(super) fn dress(ram: &[u8], actor: u32, simple: &PlanModel, instance: &mut InstanceState, sent: &mut Sent, last_id: &mut u32, state: &mut CharactersState, image: u64) -> bool {
     let id = u16_(ram, actor);
     if !WANTED.load(Relaxed) || id == 0 { return false; }
     let Some(Some(d)) = MODELS.get().and_then(|m| m.get(id as usize - 1)) else { return false };
@@ -521,7 +555,14 @@ pub(super) fn dress(ram: &[u8], actor: u32, simple: &PlanModel, instance: &mut I
     let simple_rest = d.simple_rest.get_or_init(|| skeleton(ram, m).1);
     let os_ram = u32_(ram, actor + ACTOR_OS);
     let simple_bone = |b: u16| os_matrix(ram, actor, os_ram, b);
-    let world = d.pose(&simple_bone, fingers, simple_rest);
+    let (painted, said) = (Expression::painted(ram, actor, id), Mouth::wanted(ram, actor));
+    let (seen, expression, mouth) = sent.2.get(&actor).map_or((0, Features::still(painted), said), |&(seen, e, m)| match image - seen {
+        0 => (seen, e, m),
+        1..=FACE_FORGOTTEN => (seen, e.towards(&painted), m.towards(&said)),
+        _ => (seen, Features::still(painted), said),
+    });
+    if seen != image { sent.2.insert(actor, (image, expression, mouth)); }
+    let world = d.pose(&simple_bone, fingers, simple_rest, &d.face.pose(&expression.shown, &mouth));
     let shown = |k: usize| instance.parts_value.get(k).is_some_and(|&a| a > 0.0);
     let busts = BUSTS.iter().find(|b| b.0 == id);
     // The simple bust, if the detailed model does not have the one that is shown.
@@ -574,6 +615,74 @@ pub(super) fn dress(ram: &[u8], actor: u32, simple: &PlanModel, instance: &mut I
 mod tests {
     use super::*;
 
+    /// Portrait of a detailed model, from the front or a little aside: a check for the eyes of a person.
+    fn portrait(d: &Detailed, simple_rest: &[Mat4], joints: &HashMap<u16, (u16, Finger)>, moves: &[Move], size: usize, aside: f32) -> Vec<u8> {
+        let mut world = d.pose(&|b| simple_rest[b as usize], joints, simple_rest, moves);
+        let (jaw, _) = d.jaw.unwrap();
+        let head = world[d.bones[jaw as usize].parent as usize];
+        let back = inverse_rigid(&head);
+        // The head lies along its own axes in the rest pose of the simple model: its own frame faces the viewer.
+        let (sin, cos) = aside.to_radians().sin_cos();
+        let view = [[cos, 0.0, sin, 0.0], [0.0, 1.0, 0.0, 0.0], [-sin, 0.0, cos, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        for m in &mut world { *m = product(&product(m, &back), &view); }
+        let images: Vec<_> = d.textures.iter().map(|t| t.decode().unwrap()).collect();
+        let (mut out, mut depth) = (vec![70u8; size * size * 3], vec![f32::INFINITY; size * size]);
+        let skin = influences(&d.plan.model, false);
+        let scale = size as f32 / 2100.0;
+        for (p, part) in d.plan.model.parts_value.iter().enumerate() {
+            let at: Vec<[f32; 3]> = skin[p].iter().map(|s| point(skinned(&d.plan.model, s, &|b| world[b as usize]), &world[part.os as usize])).collect();
+            for mesh in &part.under_meshes {
+                let image = &images[d.plan.materials.iter().position(|&m| m == mesh.bytes_material[1]).unwrap()];
+                let (w, h) = (image.width_value as usize, image.height_value as usize);
+                for t in mesh.strips.iter().flat_map(|s| s.vertices.windows(3)) {
+                    let v: Vec<[f32; 5]> = t.iter().map(|v| { let q = at[v.position_index as usize]; [q[0] * scale + size as f32 * 0.5, (q[1] + 750.0) * scale, q[2], v.u as f32 / 4096.0, v.v as f32 / 4096.0] }).collect();
+                    let area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
+                    if area.abs() < 1e-3 { continue; }
+                    let range = |k: usize| { let c = [v[0][k], v[1][k], v[2][k]]; (c.iter().copied().fold(f32::INFINITY, f32::min).max(0.0) as usize, (c.iter().copied().fold(f32::NEG_INFINITY, f32::max).max(0.0) as usize + 1).min(size)) };
+                    let ((x0, x1), (y0, y1)) = (range(0), range(1));
+                    for y in y0..y1 { for x in x0..x1 {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let b = ((px - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (py - v[0][1])) / area;
+                        let c = ((v[1][0] - v[0][0]) * (py - v[0][1]) - (px - v[0][0]) * (v[1][1] - v[0][1])) / area;
+                        let a = 1.0 - b - c;
+                        if a < 0.0 || b < 0.0 || c < 0.0 { continue; }
+                        let mix = |k: usize| a * v[0][k] + b * v[1][k] + c * v[2][k];
+                        let o = y * size + x;
+                        if mix(2) >= depth[o] { continue; }
+                        let (tx, ty) = ((mix(3) * 256.0).rem_euclid(w as f32) as usize % w, (mix(4) * 256.0).rem_euclid(h as f32) as usize % h);
+                        let texel = &image.rgba[4 * (ty * w + tx)..][..4];
+                        if texel[3] < 100 { continue; }
+                        depth[o] = mix(2);
+                        out[3 * o..3 * o + 3].copy_from_slice(&texel[..3]);
+                    } }
+                }
+            }
+        }
+        out
+    }
+
+    /// Draws faces when FACE_OUT is a folder. FACE_TEST: "character;" then, for each portrait, eight numbers:
+    /// shut frown raised sorrow smile open round wide.
+    #[test]
+    fn portraits() {
+        let (Ok(iso), Ok(folder), Ok(wanted)) = (std::env::var("FFX_ISO"), std::env::var("FACE_OUT"), std::env::var("FACE_TEST")) else { return };
+        let mut iso = ffx_assets::iso::Iso::open_data(iso.as_ref()).unwrap();
+        let mut wanted = wanted.split(';');
+        let k: u32 = wanted.next().unwrap().parse().unwrap();
+        let d = Detailed::new(&iso.read_data(FIRST_FILE + FILE_STEP * k).unwrap(), k as u16 + 1).unwrap();
+        let mut ram = vec![0u8; FILE_ADDRESS as usize];
+        ram.extend(iso.read_data(11_654 + FILE_STEP * k).unwrap());
+        let simple = skeleton(&ram, FILE_ADDRESS + u32_(&ram, FILE_ADDRESS + ARCHIVE_MODEL));
+        println!("{:?}", d.face);
+        for (n, list) in wanted.enumerate() {
+            let v: Vec<f32> = list.split_whitespace().map(|x| x.parse().unwrap()).collect();
+            let moves = d.face.pose(&Expression { shut: v[0], frown: v[1], raised: v[2], sorrow: v[3], smile: v[4] }, &Mouth { open: v[5], round: v[6], wide: v[7], heard: 1.0 });
+            let mut file = b"P6 360 360 255\n".to_vec();
+            file.extend(portrait(&d, &simple.1, &HashMap::new(), &moves, 360, std::env::var("FACE_ASIDE").map_or(0.0, |a| a.parse().unwrap())));
+            std::fs::write(format!("{folder}/p{k}_{n:02}.ppm"), file).unwrap();
+        }
+    }
+
     /// Needs FFX_ISO (otherwise skipped): the eight files are read and every bone they use is reached.
     #[test]
     fn detailed_models_of_the_disc() {
@@ -618,7 +727,7 @@ mod tests {
                 let mut open = IDENTITY;
                 (open[0][0], open[0][1], open[1][0], open[1][1]) = (cos, sin, -sin, cos);
                 let turned = product(&product(&open, &local), &simple.1[parent as usize]);
-                let pose = d.pose(&|b| if b == simple_jaw { turned } else { simple.1[b as usize] }, &joints, &simple.1);
+                let pose = d.pose(&|b| if b == simple_jaw { turned } else { simple.1[b as usize] }, &joints, &simple.1, &[]);
                 let jaw = d.jaw.unwrap().0;
                 let tip = (0..d.bones.len()).filter(|&b| d.bones[b].parent == jaw).max_by(|&a, &b| (d.rest[jaw as usize][3][2] - d.rest[a][3][2]).total_cmp(&(d.rest[jaw as usize][3][2] - d.rest[b][3][2]))).unwrap();
                 (pose[tip][3], (0..3).map(|i| (pose[tip][3][i] - pose[jaw as usize][3][i]).powi(2)).sum::<f32>().sqrt())

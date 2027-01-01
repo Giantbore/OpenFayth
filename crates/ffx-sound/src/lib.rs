@@ -17,6 +17,7 @@ mod notes;
 mod driver;
 mod snapshot;
 mod sequence;
+pub mod speech;
 pub mod spu;
 mod tables;
 mod heap;
